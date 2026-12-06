@@ -39,5 +39,13 @@
 ### 仍待办
 
 - LED 引脚以数字 `1/2` 为主（`A/K` 命名不适用），LED **极性需按器件核对**。
-- 布局仍为网格；Gerber/STEP 未接；555 拓扑为演示级，**电气正确性需评审**。
+- 布局仍为网格；555 拓扑为演示级，**电气正确性需评审**（Gerber/STEP 已接入，见下节）。
 - 每次运行新建工程会在账号留残留（`deleteProject` 受权限限制），需定期手动清理。
+
+## Gerber / STEP 导出（2026-12-06 续，M2 收尾）
+
+- 新增 `eda.pcb`：`create_pcb / create_board / sync_schematic_to_pcb`（openDocument → pcb_Document.importChanges）。
+- 新增 `eda.export.get_gerber / get_step`（File→base64→落盘）。
+- 实测（case01 工程）：PCB 同步 `imported=true`；导出 `case01_Gerber.zip` 4326B、`case01_3D.step` 1633B（文件头 `ISO-10303-21;`，合法 STEP）。
+- `scripts/gerber_demo.py` 演示；`scripts/case01_run.py` 已接上 PCB + Gerber/STEP。
+- 说明：当前 Gerber 为**未布局/未布线**的初始 PCB（仅有导入的封装焊盘），布线质量属于后续 PCB 阶段；STEP 为板+元件模型的基础几何。

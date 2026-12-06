@@ -15,7 +15,7 @@ import time
 sys.stdout.reconfigure(encoding="utf-8")
 
 from wisheda.agent import generator  # noqa: E402
-from wisheda.eda import export, project, schematic, session  # noqa: E402
+from wisheda.eda import export, pcb as eda_pcb, project, schematic, session  # noqa: E402
 
 
 def _pick_session() -> str | None:
@@ -92,6 +92,18 @@ def main(argv: list) -> int:
     print("Netlist:", net["name"], net["size"], "B ->", p_net)
     for n in ("VCC", "GND", "RC", "LED_A"):
         print("  网络", n, "在网表中:", n in txt)
+
+    # PCB + Gerber/STEP
+    pcb_uuid = eda_pcb.create_pcb(session_id=sid)
+    eda_pcb.create_board(page["schematic_uuid"], pcb_uuid, session_id=sid)
+    sync = eda_pcb.sync_schematic_to_pcb(page["schematic_uuid"], pcb_uuid, session_id=sid)
+    print("PCB 同步:", sync)
+    gerber = export.get_gerber(session_id=sid)
+    print("Gerber:", gerber["name"], gerber["size"], "B ->", export.save(gerber["data"], "case01_Gerber.zip"))
+    step = export.get_step(session_id=sid)
+    print("STEP:", step["name"], step["size"], "B ->", export.save(step["data"], "case01_3D.step"))
+    if sync.get("tabId"):
+        schematic.close_document(sync["tabId"], session_id=sid)
 
     if tab:
         schematic.close_document(tab, session_id=sid)

@@ -56,3 +56,28 @@ def save(data: bytes, name: str, out_dir: Optional[str] = None) -> str:
     with open(path, "wb") as fh:
         fh.write(data)
     return path
+
+
+def get_gerber(*, session_id: str, file_name: str = "Gerber", exe: Optional[str] = None) -> dict:
+    """导出 Gerber（PCB，需当前 PCB 文档打开），返回 {name,size,data}。"""
+    call = f"eda.pcb_ManufactureData.getGerberFile({json.dumps(file_name)})"
+    return _get_file(session_id, call, exe=exe)
+
+
+def get_step(
+    *,
+    session_id: str,
+    file_name: str = "3D",
+    file_type: str = "step",
+    elements: Optional[list] = None,
+    model_mode: str = "Outfit",
+    auto_generate: bool = True,
+    exe: Optional[str] = None,
+) -> dict:
+    """导出 3D 文件（默认 STEP，需当前 PCB 文档打开），返回 {name,size,data}。"""
+    els = json.dumps(elements or ["Component Model"])
+    call = (
+        f"eda.pcb_ManufactureData.get3DFile({json.dumps(file_name)}, {json.dumps(file_type)}, "
+        f"{els}, {json.dumps(model_mode)}, {'true' if auto_generate else 'false'})"
+    )
+    return _get_file(session_id, call, exe=exe)
