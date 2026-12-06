@@ -154,3 +154,160 @@ const r = await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: {int(tim
 return {{ ok: !!r }};
 '''
     return bool((client.invoke_value(session_id, code, exe=exe) or {}).get("ok"))
+
+
+# ---------------- 精确选型 ----------------
+
+def get_device_by_lcsc(lcsc_id: str, *, session_id: str, exe: Optional[str] = None) -> dict:
+    """按立创编号精确取器件，返回 {ok, uuid, libraryUuid, name}。"""
+    code = f'''
+const d = await eda.lib_Device.getByLcscIds({json.dumps(lcsc_id)});
+if (!d) return {{ ok: false, err: "not found" }};
+return {{ ok: true, uuid: d.uuid, libraryUuid: d.libraryUuid, name: d.name }};
+'''
+    return client.invoke_value(session_id, code, exe=exe) or {}
+
+
+def select_device(
+    key: str,
+    *,
+    session_id: str,
+    footprint_hint: Optional[str] = None,
+    exact: bool = False,
+    limit: int = 10,
+    exe: Optional[str] = None,
+) -> Optional[dict]:
+    """按关键词选器件：优先精确名匹配，其次封装包含匹配，否则取第一条。"""
+    items = search_device(key, session_id=session_id, limit=limit, exe=exe)
+    if not items:
+        return None
+    if exact:
+        for it in items:
+            if (it.get("name") or "").lower() == key.lower():
+                return it
+    if footprint_hint:
+        hint = footprint_hint.lower()
+        for it in items:
+            if hint in (it.get("footprintName") or "").lower():
+                return it
+    return items[0]
+
+
+def resolve_part(part: dict, *, session_id: str, exe: Optional[str] = None) -> Optional[dict]:
+    """把 parts.json 条目解析成器件 {libraryUuid, name, key}。
+
+    支持：{"lcsc"} 按立创编号；{"key","exact"} 精确名；{"key","footprint"} 关键词+封装。
+    """
+    if part.get("lcsc"):
+        d = get_device_by_lcsc(part["lcsc"], session_id=session_id, exe=exe)
+        if not d.get("ok"):
+            return None
+        return {"libraryUuid": d["libraryUuid"], "name": d["name"], "key": part.get("lcsc")}
+    return select_device(
+        part.get("key", ""),
+        session_id=session_id,
+        footprint_hint=part.get("footprint"),
+        exact=bool(part.get("exact")),
+        exe=exe,
+    )
+
+
+# ---------------- 连线 / 网络标号 ----------------
+
+def pin_offset(side: Optional[str], offset: float = 25) -> tuple:
+    """按引脚所在边给出引线外伸方向（纯函数）。y 轴向下。"""
+    return {
+        "right": (offset, 0),
+        "left": (-offset, 0),
+        "top": (0, -offset),
+        "bottom": (0, offset),
+    }.get(side or "", (offset, 0))
+
+
+def get_pin_geometry(
+    primitive_id: str,
+    *,
+    project_id: str,
+    schematic_name: str,
+    page_name: str,
+    session_id: str,
+    exe: Optional[str] = None,
+) -> list:
+    """获取器件各引脚几何（含绝对连接点 x/y、pinNumber、pinName、side）。"""
+    code = f'''
+const r = await eda.sch_SourcePin.getGeometry({{ projectId:{json.dumps(project_id)}, schematicName:{json.dumps(schematic_name)}, pageName:{json.dumps(page_name)}, primitiveId:{json.dumps(primitive_id)} }});
+if (!r || !r.ok) return {{ ok: false, error: r ? r.error : "no result" }};
+return {{ ok: true, pins: r.value || [] }};
+'''
+    res = client.invoke_value(session_id, code, exe=exe) or {}
+    return res.get("pins") or []
+
+
+def add_wire(
+    *,
+    project_id: str,
+    schematic_name: str,
+    page_name: str,
+    line: list,
+    net: str,
+    session_id: str,
+    exe: Optional[str] = None,
+) -> dict:
+    opts = {"projectId": project_id, "schematicName": schematic_name, "pageName": page_name, "line": line, "net": net}
+    code = f'''
+const r = await eda.sch_SourcePrimitiveWire.add({json.dumps(opts, ensure_ascii=False)});
+if (!r || !r.ok) return {{ ok: false, error: r ? r.error : "no result" }};
+return {{ ok: true, primitiveId: r.value ? r.value.primitiveId : null }};
+'''
+    return client.invoke_value(session_id, code, exe=exe) or {}
+
+
+def add_net_label(
+    *,
+    project_id: str,
+    schematic_name: str,
+    page_name: str,
+    net: str,
+    x: float,
+    y: float,
+    rotation: int = 0,
+    mirror: bool = False,
+    session_id: str,
+    exe: Optional[str] = None,
+) -> dict:
+    opts = {
+        "projectId": project_id, "schematicName": schematic_name, "pageName": page_name,
+        "net": net, "x": x, "y": y, "rotation": rotation, "mirror": mirror,
+    }
+    code = f'''
+const r = await eda.sch_SourcePrimitiveAttribute.addNetLabel({json.dumps(opts, ensure_ascii=False)});
+if (!r || !r.ok) return {{ ok: false, error: r ? r.error : "no result" }};
+return {{ ok: true, primitiveId: r.value ? r.value.primitiveId : null }};
+'''
+    return client.invoke_value(session_id, code, exe=exe) or {}
+
+
+def wire_pin_to_net(
+    pin: dict,
+    net: str,
+    *,
+    project_id: str,
+    schematic_name: str,
+    page_name: str,
+    session_id: str,
+    offset: float = 25,
+    exe: Optional[str] = None,
+) -> dict:
+    """从引脚连接点拉一小段导线并打同名网络标号（同名网标即相连）。"""
+    x, y = pin.get("x"), pin.get("y")
+    dx, dy = pin_offset(pin.get("side"), offset)
+    lx, ly = x + dx, y + dy
+    w = add_wire(
+        project_id=project_id, schematic_name=schematic_name, page_name=page_name,
+        line=[[x, y], [lx, ly]], net=net, session_id=session_id, exe=exe,
+    )
+    lb = add_net_label(
+        project_id=project_id, schematic_name=schematic_name, page_name=page_name,
+        net=net, x=lx, y=ly, session_id=session_id, exe=exe,
+    )
+    return {"wire": w, "label": lb, "net": net, "pin": {"number": pin.get("pinNumber"), "name": pin.get("pinName")}}

@@ -24,3 +24,20 @@
 2. **连线**：尚未放导线/网络标号。需用 `sch_SourcePrimitiveWire.add` + 引脚几何（`sch_SourcePin.getGeometry`），产出真实 nets。
 3. **布局**：当前网格 naive，需按电路结构分区。
 4. **Gerber/STEP**：尚未接入导出。
+
+## 连线 + 精确选型（2026-12-06 续，M2 基本完成）
+
+- **精确选型**：`lib_Device.getByLcscIds` 实测可按立创编号精确取器件；也可按 exact 名称 / 封装包含筛选。
+  case01 命中 NE555(C504549)、10kΩ 0603(C25804)、100nF(C9900015256)、LED0603(C9900002572)，BOM 带价格。
+- **放置**：4/4 成功，designator 指定 U1/R1/C1/D1。
+- **连线/网标**：`sch_SourcePin.getGeometry` 给出每个引脚绝对连接点 (x,y,side)；
+  `sch_SourcePrimitiveWire.add` + `sch_SourcePrimitiveAttribute.addNetLabel` 拉短线 + 打同名网标即可建立连接。
+  case01 连线 13 条成功，网表出现 `VCC/GND/RC/LED_A` 真实网络。
+- **导出**：BOM 874B（4 器件含立创料号+价格）、网表 3252B（PROTEL NETLIST 2.0，含全部器件与网络）。
+- 单测 21 项通过。
+
+### 仍待办
+
+- LED 引脚以数字 `1/2` 为主（`A/K` 命名不适用），LED **极性需按器件核对**。
+- 布局仍为网格；Gerber/STEP 未接；555 拓扑为演示级，**电气正确性需评审**。
+- 每次运行新建工程会在账号留残留（`deleteProject` 受权限限制），需定期手动清理。

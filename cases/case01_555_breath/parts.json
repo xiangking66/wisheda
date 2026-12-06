@@ -1,9 +1,37 @@
 {
-  "_comment": "M2 器件清单：key 为 lib_Device.search 的关键词（先取第一条结果）。后续会改为精确型号/立创编号。",
+  "_comment": "case01 器件清单（M2 完成版）：lcsc=按立创编号精确选型；key+exact/footprint=关键词+约束。nets 键为引脚名或引脚号，值为网络名，NC=不接。",
   "parts": [
-    { "key": "NE555", "designator": null },
-    { "key": "100nF", "designator": null },
-    { "key": "10k", "designator": null },
-    { "key": "LED", "designator": null }
+    {
+      "key": "NE555",
+      "exact": true,
+      "designator": "U1",
+      "nets": {
+        "VCC": "VCC",
+        "GND": "GND",
+        "RESET": "VCC",
+        "OUT": "LED_A",
+        "TRIG": "RC",
+        "THRES": "RC",
+        "DISCH": "RC",
+        "CONT": "NC"
+      }
+    },
+    {
+      "lcsc": "C25804",
+      "designator": "R1",
+      "nets": { "1": "VCC", "2": "RC" }
+    },
+    {
+      "key": "100nF",
+      "exact": true,
+      "designator": "C1",
+      "nets": { "1": "RC", "2": "GND" }
+    },
+    {
+      "key": "LED",
+      "footprint": "0603",
+      "designator": "D1",
+      "nets": { "1": "LED_A", "2": "GND" }
+    }
   ]
 }

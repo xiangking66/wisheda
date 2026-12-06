@@ -29,12 +29,12 @@ def _pick_session() -> str | None:
 
 
 def _decode_text(data: bytes) -> str:
-    for enc in ("utf-16", "utf-8", "gbk"):
-        try:
-            return data.decode(enc)
-        except Exception:
-            continue
-    return data.decode("utf-8", errors="replace")
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("gbk", errors="replace")
 
 
 def main(argv: list) -> int:
