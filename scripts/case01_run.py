@@ -93,9 +93,18 @@ def main(argv: list) -> int:
     for n in ("VCC", "GND", "RC", "LED_A"):
         print("  网络", n, "在网表中:", n in txt)
 
-    # PCB + Gerber/STEP
-    pcb_uuid = eda_pcb.create_pcb(session_id=sid)
-    eda_pcb.create_board(page["schematic_uuid"], pcb_uuid, session_id=sid)
+    # PCB + Gerber/STEP：复用工程自带 PCB（createProject 模板已含 Board1 + Schematic + PCB），避免生成多余 Board
+    proj2 = project.get_current_project(session_id=sid) or proj
+    pcb_uuid = None
+    for b in proj2.get("data", []):
+        pb = b.get("pcb")
+        if isinstance(pb, dict) and pb.get("uuid"):
+            pcb_uuid = pb["uuid"]
+            break
+    if not pcb_uuid:
+        pcb_uuid = eda_pcb.create_pcb(session_id=sid)
+        eda_pcb.create_board(page["schematic_uuid"], pcb_uuid, session_id=sid)
+    print("使用 PCB:", pcb_uuid)
     sync = eda_pcb.sync_schematic_to_pcb(page["schematic_uuid"], pcb_uuid, session_id=sid)
     print("PCB 同步:", sync)
     gerber = export.get_gerber(session_id=sid)

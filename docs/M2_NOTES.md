@@ -49,3 +49,4 @@
 - 实测（case01 工程）：PCB 同步 `imported=true`；导出 `case01_Gerber.zip` 4326B、`case01_3D.step` 1633B（文件头 `ISO-10303-21;`，合法 STEP）。
 - `scripts/gerber_demo.py` 演示；`scripts/case01_run.py` 已接上 PCB + Gerber/STEP。
 - 说明：当前 Gerber 为**未布局/未布线**的初始 PCB（仅有导入的封装焊盘），布线质量属于后续 PCB 阶段；STEP 为板+元件模型的基础几何。
+- **干净结构要点**：`createProject` 模板已自带 `Board1（Schematic1 + PCB1）`，**直接复用该 PCB 做 importChanges 即可**，不要额外 `createPcb/createBoard`，否则会产生多余 Board（Board1_1 等）。
