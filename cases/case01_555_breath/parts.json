@@ -1,0 +1,9 @@
+{
+  "_comment": "M2 器件清单：key 为 lib_Device.search 的关键词（先取第一条结果）。后续会改为精确型号/立创编号。",
+  "parts": [
+    { "key": "NE555", "designator": null },
+    { "key": "100nF", "designator": null },
+    { "key": "10k", "designator": null },
+    { "key": "LED", "designator": null }
+  ]
+}

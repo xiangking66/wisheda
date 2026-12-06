@@ -14,6 +14,7 @@ class BomItem:
     quantity: int = 1
     note: str = ""
     unit_price: float | None = None
+    device_key: str = ""  # 器件搜索关键词（lib_Device.search 用）
 
 
 @dataclass

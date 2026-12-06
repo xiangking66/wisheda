@@ -64,3 +64,93 @@ await eda.dmt_Project.waitForReady().catch(()=>false);
 return { schUuid: s || null };
 '''
     return (client.invoke_value(session_id, code, exe=exe) or {}).get("schUuid")
+
+
+def search_device(key: str, *, session_id: str, limit: int = 5, exe: Optional[str] = None) -> list:
+    """在系统器件库按关键词搜索器件，返回 [{name, libraryUuid, footprintName, uuid}]。"""
+    code = f'''
+const items = await eda.lib_Device.search({json.dumps(key)}, undefined, undefined, undefined, {int(limit)}, 1);
+return {{ items: (items || []).map(x => ({{ name: x.name, libraryUuid: x.libraryUuid, footprintName: x.footprintName, uuid: x.uuid }})) }};
+'''
+    res = client.invoke_value(session_id, code, exe=exe) or {}
+    return res.get("items") or []
+
+
+def add_component(
+    *,
+    project_id: str,
+    schematic_name: str,
+    page_name: str,
+    library_uuid: str,
+    name: str,
+    x: float,
+    y: float,
+    designator: Optional[str] = None,
+    rotation: int = 0,
+    mirror: bool = False,
+    session_id: str,
+    exe: Optional[str] = None,
+) -> dict:
+    """向图页放置一个器件（Source API）。返回 {ok, primitiveId, designator}。"""
+    opts = {
+        "projectId": project_id,
+        "schematicName": schematic_name,
+        "pageName": page_name,
+        "libraryUuid": library_uuid,
+        "name": name,
+        "x": x,
+        "y": y,
+        "rotation": rotation,
+        "mirror": mirror,
+    }
+    if designator:
+        opts["designator"] = designator
+    code = f'''
+const res = await eda.sch_SourcePrimitiveComponent.add({json.dumps(opts, ensure_ascii=False)});
+if (!res || !res.ok) return {{ ok: false, error: res ? res.error : "no result" }};
+return {{ ok: true, primitiveId: res.value ? res.value.primitiveId : null, designator: res.value ? res.value.designator : null }};
+'''
+    return client.invoke_value(session_id, code, exe=exe) or {}
+
+
+def place_by_key(
+    *,
+    project_id: str,
+    schematic_name: str,
+    page_name: str,
+    key: str,
+    x: float,
+    y: float,
+    designator: Optional[str] = None,
+    session_id: str,
+    exe: Optional[str] = None,
+) -> dict:
+    """按关键词搜索器件并放置第一条结果。返回 {ok, name, primitiveId, designator, key}。"""
+    items = search_device(key, session_id=session_id, limit=1, exe=exe)
+    if not items:
+        return {"ok": False, "error": f"未搜到器件: {key}", "key": key}
+    it = items[0]
+    res = add_component(
+        project_id=project_id,
+        schematic_name=schematic_name,
+        page_name=page_name,
+        library_uuid=it["libraryUuid"],
+        name=it["name"],
+        x=x,
+        y=y,
+        designator=designator,
+        session_id=session_id,
+        exe=exe,
+    )
+    res["name"] = it["name"]
+    res["key"] = key
+    return res
+
+
+def wait_docs_consistent(*, session_id: str, timeout_ms: int = 60000, exe: Optional[str] = None) -> bool:
+    """等待原理图画布/读模型一致（写后读网表/BOM 前调用）。"""
+    code = f'''
+const r = await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: {int(timeout_ms)} }}).catch(()=>false);
+return {{ ok: !!r }};
+'''
+    return bool((client.invoke_value(session_id, code, exe=exe) or {}).get("ok"))

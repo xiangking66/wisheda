@@ -54,8 +54,8 @@ eda.schematic (Source API)  ──►  .eprj3 原生工程 (可编辑)
 | `eda/schematic.py` | 文档 open/ready/close、原理图列表；建图/建页 | open/close/list 可用；create 实验性 |
 | `eda/export.py` | BOM/网表导出（File→base64→落盘）；Gerber/STEP 待补 | BOM/网表可用 |
 | `agent/spec.py` | 需求→规格数据模型 | 骨架 |
-| `agent/selection.py` | 器件选型 | 骨架 |
-| `agent/generator.py` | 规格→原理图 | 骨架 |
+| `agent/selection.py` | 器件选型 | 关键词搜索占位（选型质量待改进） |
+| `agent/generator.py` | 器件清单→放置到图页 | 器件放置可用；连线待补 |
 | `agent/revision.py` | 增量改版 + 约束锁定 | 骨架 |
 | `verify/erc.py` / `dfm.py` | 复验 | 骨架 |
 
