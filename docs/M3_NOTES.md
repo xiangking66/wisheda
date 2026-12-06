@@ -16,10 +16,17 @@
 
 - ERC 需**当前原理图图页已打开**；DFM/DRC 需**当前 PCB 文档已打开**。
 - `pcb_Dfm` 仅私有化构建可用 → 公开客户端用 **PCB DRC 作可制造性近似**。
-- 改值用 `update(properties)` 是替换属性表，**是否保留 LCSC 等其它属性需进一步验证**（可改 `updateAttribute` 或合并属性）。
+- 改值用 `update(properties)` 实测为**合并**语义：改 Value 后 LCSC/Supplier/Manufacturer 等属性均保留（已验证）。
 
-## 待办
+## 补充（2026-12-06 续）：网络级锁定 + 属性保留
 
-- **网络级约束锁定**：改版前后网表比对（当前只做了位号级）。
-- 属性保留验证；更多改版类型（加器件 / 改连线 / 替换型号）。
+- **网络级约束锁定**：新增 `eda.netlist`（`get_netlist_text / parse_nets / diff_nets / check_locked`）；
+  `agent.revision.apply(..., locked_nets=[...])` 在改版前后比对网表连接。
+  实测锁定 `VCC/GND/RC/LED_A`，改值后 `netlock.ok=True`、差异为空。
+- **属性保留已验证**：改值后 R1 仍保留 `LCSC Part Name / Supplier Part` 等，`update(properties)` 为合并语义。
+- 演示 `scripts/m3_demo.py` 现含：位号锁定 + 网络锁定 + 属性保留 + ERC + DRC，25 项单测通过。
+
+## 仍待办
+
+- 更多改版类型（加器件 / 改连线 / 替换型号）。
 - 真正 DFM 需私有化构建或其它手段；差异报告可视化。

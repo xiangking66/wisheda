@@ -41,10 +41,17 @@ def apply(
     page_name: str,
     session_id: str,
     locked: Optional[list] = None,
+    locked_nets: Optional[list] = None,
     exe: Optional[str] = None,
 ) -> dict:
-    """执行一组改版操作，并校验锁定约束。返回 {applied, failed, locked}。"""
+    """执行一组改版操作，并校验锁定约束（位号级 + 网络级）。"""
+    from ..eda import netlist as eda_netlist
+
     ctx = _ctx(project_id, schematic_name, page_name, session_id, exe)
+    before_nets = None
+    if locked_nets is not None:
+        before_nets = eda_netlist.parse_nets(eda_netlist.get_netlist_text(session_id=session_id, exe=exe))
+
     applied, failed = [], []
     for op in ops:
         kind = op.get("op")
@@ -61,4 +68,13 @@ def apply(
         (applied if r.get("ok") else failed).append(rec)
 
     lock = verify_locked(locked or [], **ctx)
-    return {"applied": applied, "failed": failed, "locked": lock}
+
+    netlock = None
+    if locked_nets is not None:
+        from ..eda import schematic as _sch
+        _sch.wait_docs_consistent(session_id=session_id, exe=exe)
+        after_nets = eda_netlist.parse_nets(eda_netlist.get_netlist_text(session_id=session_id, exe=exe))
+        netlock = eda_netlist.check_locked(before_nets, after_nets, locked_nets)
+        netlock["diff"] = eda_netlist.diff_nets(before_nets, after_nets)
+
+    return {"applied": applied, "failed": failed, "locked": lock, "netlock": netlock}

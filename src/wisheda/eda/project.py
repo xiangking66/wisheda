@@ -52,6 +52,38 @@ def get_project_info(project_uuid: str, *, session_id: str, exe: Optional[str] =
     return (client.invoke_value(session_id, code, exe=exe) or {}).get("info")
 
 
+def list_projects(*, session_id: str, exe: Optional[str] = None) -> list:
+    """列出账号内所有工程 [{uuid, friendlyName}]。"""
+    code = '''
+const teams = await eda.dmt_Team.getAllTeamsInfo();
+const out = [];
+for (const t of (teams || [])) {
+  const uuids = await eda.dmt_Project.getAllProjectsUuid(t.uuid);
+  for (const u of (uuids || [])) {
+    const info = await eda.dmt_Project.getProjectInfo(u);
+    out.push({ uuid: u, friendlyName: info ? info.friendlyName : null });
+  }
+}
+return { projects: out };
+'''
+    return (client.invoke_value(session_id, code, exe=exe) or {}).get("projects") or []
+
+
+def ensure_project(*, session_id: str, name_hint: Optional[str] = None, exe: Optional[str] = None) -> Optional[dict]:
+    """取当前工程；若没有焦点，则按名称提示挑一个工程打开后返回。"""
+    p = get_current_project(session_id=session_id, exe=exe)
+    if p:
+        return p
+    projs = list_projects(session_id=session_id, exe=exe)
+    cand = [x for x in projs if name_hint and name_hint.lower() in (x.get("friendlyName") or "").lower()]
+    if not cand and projs:
+        cand = projs
+    if cand:
+        open_project(cand[0]["uuid"], session_id=session_id, exe=exe)
+        return get_current_project(session_id=session_id, exe=exe)
+    return None
+
+
 def extract_default_page(project_info: Optional[dict]) -> Optional[dict]:
     """从工程结构里取第一个 board → schematic → page 的定位信息（纯函数，便于测试）。"""
     if not project_info:
