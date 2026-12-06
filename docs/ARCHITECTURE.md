@@ -48,10 +48,11 @@ eda.schematic (Source API)  ──►  .eprj3 原生工程 (可编辑)
 
 | 模块 | 职责 | 当前状态 |
 |---|---|---|
-| `eda/client.py` | 子进程调用 + envelope 解析 + 环境检测 | 可用 |
-| `eda/session.py` | 会话 open/list/close | 骨架 |
-| `eda/schematic.py` | Source API 读写原理图 | 骨架 |
-| `eda/export.py` | BOM/网表/Gerber/STEP 导出 | 骨架 |
+| `eda/client.py` | 子进程调用 + envelope 解析 + 环境检测 + `invoke` | 可用 |
+| `eda/project.py` | 工程 create/open/read + 默认图页解析 | 可用（建工程需账号会话） |
+| `eda/session.py` | 会话 open/list/close | 可用 |
+| `eda/schematic.py` | 文档 open/ready/close、原理图列表；建图/建页 | open/close/list 可用；create 实验性 |
+| `eda/export.py` | BOM/网表导出（File→base64→落盘）；Gerber/STEP 待补 | BOM/网表可用 |
 | `agent/spec.py` | 需求→规格数据模型 | 骨架 |
 | `agent/selection.py` | 器件选型 | 骨架 |
 | `agent/generator.py` | 规格→原理图 | 骨架 |

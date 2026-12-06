@@ -32,5 +32,16 @@ class FindExecutableTest(unittest.TestCase):
         self.assertTrue(exe is None or isinstance(exe, str))
 
 
+class DecodeTest(unittest.TestCase):
+    def test_decode_utf8_chinese(self):
+        self.assertEqual(client._decode("打开工程".encode("utf-8")), "打开工程")
+
+    def test_decode_gbk_chinese(self):
+        self.assertEqual(client._decode("打开工程".encode("gbk")), "打开工程")
+
+    def test_decode_empty(self):
+        self.assertEqual(client._decode(b""), "")
+
+
 if __name__ == "__main__":
     unittest.main()
