@@ -1,0 +1,22 @@
+name: case03_mcu_min
+goal: "MCU 最小系统板（STM32 类）+ 温湿度传感器接口 + 调试口"
+
+functional:
+  - "MCU 最小系统：复位、时钟、BOOT、下载调试接口"
+  - "板载 I2C 温湿度传感器接口"
+  - "3.3V 供电与电源指示"
+
+interfaces:
+  - "SWD 调试接口"
+  - "I2C（传感器）接口"
+  - "UART 调试串口排针"
+
+power:
+  input: "5V（USB 或排针）"
+  rail: "3.3V"
+
+constraints:
+  size: "<= 45mm x 35mm"
+
+locked:
+  - "MCU 型号与封装（改版时不得变更）"

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wisheda"
+version = "0.0.1"
+description = "许愿式硬件开发 Agent：基于嘉立创EDA CLI / .eprj3 的需求到原理图端到端生成与增量改版"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "WishEDA contributors" }]
+keywords = ["easyeda", "lceda", "eda", "agent", "schematic", "pcb", "ai"]
+# 核心零依赖：仅使用 Python 标准库，保证开箱即跑。
+dependencies = []
+
+[project.optional-dependencies]
+# MCP 服务（把原子能力暴露为工具）所需的可选依赖
+mcp = ["mcp>=1.0"]
+# 开发与测试
+dev = ["pytest>=8"]
+
+[project.scripts]
+wisheda = "wisheda.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

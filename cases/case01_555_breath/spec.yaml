@@ -1,0 +1,24 @@
+name: case01_555_breath
+goal: "锂电池供电、Type-C 充电的 555 呼吸灯板（官方示例）"
+
+functional:
+  - "555 定时器产生 PWM，驱动 LED 呼吸（渐亮渐暗循环）"
+  - "呼吸周期约 2 秒"
+  - "上电自动运行，无需编程"
+
+interfaces:
+  - "Type-C 充电输入（5V）"
+  - "单节锂电（3.7V）供电"
+  - "充电状态指示（充电中/充满）"
+
+power:
+  input: "USB Type-C 5V"
+  battery: "单节锂电 3.7V"
+  load: "LED 约 20mA"
+
+constraints:
+  cost: "单板物料 <= 15 元（不含电池）"
+  size: "<= 40mm x 30mm"
+
+locked:
+  - "充电管理芯片型号与充电电流（改版时不得变更）"

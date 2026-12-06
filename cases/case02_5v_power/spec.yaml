@@ -1,0 +1,24 @@
+name: case02_5v_power
+goal: "DC-DC 降压电源板：12V 输入，输出 5V/2A 与 3.3V/0.5A"
+
+functional:
+  - "12V 输入，降压到 5V/2A 主输出"
+  - "5V 经 LDO 或二级降压得到 3.3V/0.5A"
+  - "带输入反接保护与输出指示灯"
+
+interfaces:
+  - "DC 输入端子（12V）"
+  - "5V / 3.3V 输出排针"
+
+power:
+  input: "DC 12V"
+  outputs:
+    - "5V / 2A"
+    - "3.3V / 0.5A"
+
+constraints:
+  efficiency: "满载效率 >= 85%"
+  size: "<= 50mm x 35mm"
+
+locked:
+  - "主降压芯片型号（改版时不得变更）"
