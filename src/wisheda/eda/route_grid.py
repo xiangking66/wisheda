@@ -53,6 +53,96 @@ return { nets: out };
     return pads_by_net, allp
 
 
+def _pad_components(pads, route, tol: float = 0.6):
+    """返回该网络焊盘的连通分量列表（按焊盘→线段端点→过孔几何相接合并）。"""
+    import math
+
+    segs = route.get("segments") or []
+    vias = route.get("vias") or []
+    parent = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    ep = []
+    for si, s in enumerate(segs):
+        a, b = ("e", si, 0), ("e", si, 1)
+        union(a, b)
+        ep.append((a, s["x1"], s["y1"], s["layer"]))
+        ep.append((b, s["x2"], s["y2"], s["layer"]))
+    for vi, v in enumerate(vias):
+        vn = ("v", vi)
+        for node, x, y, _l in ep:
+            if abs(x - v["x"]) <= tol and abs(y - v["y"]) <= tol:
+                union(vn, node)
+    comps = {}
+    for pi, p in enumerate(pads):
+        pn = ("p", pi)
+        for node, x, y, l in ep:
+            lyr_ok = (p.get("layer") not in (1, 2)) or (p.get("layer") == l)
+            if lyr_ok and math.hypot(x - p["x"], y - p["y"]) <= p.get("half", 25.0) + tol:
+                union(pn, node)
+        comps.setdefault(find(pn), []).append(p)
+    return list(comps.values())
+
+
+def _connectivity_repair(pads_by_net, res, spec, bounds, width: float, max_rounds: int = 8):
+    """把每个网络的多个焊盘连通分量用 A* 桥接，直到每网络只剩一个连通体。"""
+    routes = res.setdefault("routes", {})
+    extra = []
+    for net, r in routes.items():
+        for s in r.get("segments") or []:
+            extra.append({"net": net, "layer": s["layer"], "x1": s["x1"], "y1": s["y1"], "x2": s["x2"], "y2": s["y2"], "w": width})
+        for v in r.get("vias") or []:
+            extra.append({"net": net, "x": v["x"], "y": v["y"], "radius": max(width, spec.clearance) / 2.0})
+
+    def d2(a, b):
+        return (a["x"] - b["x"]) ** 2 + (a["y"] - b["y"]) ** 2
+
+    for net, pads in pads_by_net.items():
+        if len(pads) < 2:
+            continue
+        r = routes.setdefault(net, {"segments": [], "vias": []})
+        for _ in range(max_rounds):
+            comps = _pad_components(pads, r)
+            if len(comps) <= 1:
+                break
+            best = None
+            for i in range(len(comps)):
+                for j in range(i + 1, len(comps)):
+                    for pa in comps[i]:
+                        for pb in comps[j]:
+                            dd = d2(pa, pb)
+                            if best is None or dd < best[0]:
+                                best = (dd, pa, pb)
+            if best is None:
+                break
+            _, pa, pb = best
+            blocked = gr.build_blocked(pads_by_net, extra, bounds, spec).for_net(net)
+            start = gr._to_grid(pa["x"], pa["y"], spec)
+            goal = gr._to_grid(pb["x"], pb["y"], spec)
+            path = gr.astar(start, goal, blocked, spec, 1, max_expand=2_000_000)
+            if path is None:
+                break
+            world = [(gr._to_world(i, j, spec)[0], gr._to_world(i, j, spec)[1], lyr) for i, j, lyr in path]
+            geo = gr.path_to_geometry(world)
+            r["segments"].extend(geo["segments"])
+            r["vias"].extend(geo["vias"])
+            for s in geo["segments"]:
+                extra.append({"net": net, "layer": s["layer"], "x1": s["x1"], "y1": s["y1"], "x2": s["x2"], "y2": s["y2"], "w": width})
+            for v in geo["vias"]:
+                extra.append({"net": net, "x": v["x"], "y": v["y"], "radius": max(width, spec.clearance) / 2.0})
+
+
 def route_and_apply(
     *,
     session_id: str,
@@ -90,6 +180,7 @@ def route_and_apply(
         edge=edge,
     )
     res = gr.route_all(pads_by_net, spec, bounds=bounds, max_orders=max_orders)
+    _connectivity_repair(pads_by_net, res, spec, bounds, width)
 
     segments, vias = [], []
     for net, r in (res.get("routes") or {}).items():
