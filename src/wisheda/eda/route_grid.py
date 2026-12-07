@@ -116,7 +116,7 @@ def _connectivity_repair(pads_by_net, res, spec, bounds, width: float, max_round
                 "net": net,
                 "x": v["x"],
                 "y": v["y"],
-                "radius": max(width, spec.clearance) / 2.0,
+                "radius": 12.0,
                 "hole_r": spec.via_hole / 2.0,
             })
 
@@ -169,7 +169,7 @@ def _connectivity_repair(pads_by_net, res, spec, bounds, width: float, max_round
                     "net": net,
                     "x": v["x"],
                     "y": v["y"],
-                    "radius": max(width, spec.clearance) / 2.0,
+                    "radius": 12.0,
                     "hole_r": spec.via_hole / 2.0,
                 })
 
@@ -318,7 +318,7 @@ def route_and_apply(
             "net": v["net"],
             "x": v["x"],
             "y": v["y"],
-            "radius": max(width, spec.clearance) / 2.0,
+            "radius": 12.0,
             "hole_r": via_hole / 2.0,
         })
     add_segs, add_vias = [], []
@@ -387,7 +387,7 @@ def route_and_apply(
                     "net": net,
                     "x": v["x"],
                     "y": v["y"],
-                    "radius": max(width, spec.clearance) / 2.0,
+                    "radius": 12.0,
                     "hole_r": via_hole / 2.0,
                 })
     segments.extend(add_segs)

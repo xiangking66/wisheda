@@ -729,7 +729,7 @@ def plan_bridges(pads_by_net, segments, vias, spec, bounds=None, *, pad_radius=D
                     "net": net,
                     "x": via["x"],
                     "y": via["y"],
-                    "radius": max(spec.width, spec.clearance) / 2.0,
+                    "radius": 12.0,
                     "hole_r": getattr(spec, "via_hole", DEFAULT_VIA_HOLE) / 2.0,
                 })
                 features.append(_via_feature(dict(via, net=net)))
@@ -1008,6 +1008,16 @@ try {
 def fetch_drc_settled(*, session_id: str, exe: Optional[str] = None, attempts: int = 3, settle_s: float = 1.2) -> dict:
     """像 DRC 这种“刚布完线首读会滞后”的检查：若首读有 No Connection，等一会儿再读，取稳定结果。"""
     import time
+
+    # 判定前先重算鼠线（移动器件/新增铜后连通模型会滞后）
+    try:
+        client.invoke_value(
+            session_id,
+            "try { await eda.pcb_Document.startCalculatingRatline(); await new Promise(res=>eda.sys_Timer.setTimeoutTimer('w'+Math.random(),900,res)); return { ok:true }; } catch(e) { return { ok:false }; }",
+            exe=exe,
+        )
+    except Exception:
+        pass
 
     drc = normalize_drc(fetch_drc(session_id=session_id, exe=exe))
     for _ in range(max(1, attempts) - 1):

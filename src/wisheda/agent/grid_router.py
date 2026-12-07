@@ -81,6 +81,8 @@ class GridSpec:
     edge: float = 0.0
     # 过孔禁放区：[(x, y, r)]，只限制换层过孔的落点，不阻挡走线。
     via_keepouts: tuple = ()
+    # 过孔铜盘半径（mil）：换层时检查整个铜盘覆盖的格点是否让开障碍。
+    via_radius: float = 12.0
     # 孔到孔净空（mil）：过孔孔边到焊盘孔边的最小距离；route_grid 默认 11.8mil。
     hole_clearance: float = hr.DEFAULT_HOLE_CLEARANCE
     # 过孔孔径（mil）：用于把焊盘孔膨胀成过孔禁布区。
@@ -957,7 +959,7 @@ def _route_order(pads_by_net, order, spec, bounds, base_extra, layer, max_expand
                         "net": net,
                         "x": via["x"],
                         "y": via["y"],
-                        "radius": max(spec.width, spec.clearance) / 2.0,
+                        "radius": 12.0,
                         "hole_r": spec.via_hole / 2.0,
                     }
                 )

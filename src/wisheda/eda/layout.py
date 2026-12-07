@@ -94,6 +94,12 @@ try { const all = await eda.pcb_PrimitivePolyline.getAll(undefined, 11, false); 
 try {{ const poly = eda.pcb_MathPolygon.createPolygon(['R', {minx}, {maxy}, {w}, {h}, 0, 0]); const pl = await eda.pcb_PrimitivePolyline.create('', 11, poly, 10, false); await eda.pcb_Document.save().catch(()=>null); return {{ ok:true, id: pl ? pl.getState_PrimitiveId() : null }}; }} catch(e) {{ return {{ ok:false, err:String(e) }}; }}
 '''
     out = client.invoke_value(session_id, outline, exe=exe) or {}
+    # 移动器件后必须重算鼠线/连通模型，否则后续布线/DRC 基于旧连通关系
+    ratline = client.invoke_value(
+        session_id,
+        "try { const r = await eda.pcb_Document.startCalculatingRatline(); await new Promise(res=>eda.sys_Timer.setTimeoutTimer('w'+Math.random(),1000,res)); return { ok:!!r }; } catch(e) { return { ok:false, err:String(e) }; }",
+        exe=exe,
+    ) or {}
 
     return {
         "ok": bool(moved.get("ok")),
@@ -103,4 +109,5 @@ try {{ const poly = eda.pcb_MathPolygon.createPolygon(['R', {minx}, {maxy}, {w},
         "board": {"minx": minx, "miny": miny, "w": w, "h": h},
         "outline_cleared": cleared,
         "outline": out,
+        "ratline": ratline,
     }
