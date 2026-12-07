@@ -294,6 +294,21 @@ def route_and_apply(
     if not PR.has_outline(session_id=session_id, exe=exe):
         outline = PR.create_outline(minx, miny, maxx, maxy, session_id=session_id, exe=exe)
 
+    # 全局过孔挪位：任何过孔都不得贴近通孔焊盘的孔（DRC 孔到孔 ≥ ~12mil）
+    _holes = []
+    for _ps in pads_by_net.values():
+        for _p in _ps:
+            if _p.get("layer") not in (1, 2):
+                _holes.append((_p["x"], _p["y"], min(float(_p.get("half", 25.0)), 20.0)))
+    if _holes and vias:
+        try:
+            from . import conn_repair as _cr
+
+            nudged = _cr._nudge_bridge_vias({"segments": segments, "vias": vias}, _holes)
+            segments, vias = nudged["segments"], nudged["vias"]
+        except Exception:
+            pass
+
     applied = route2.apply_channel_plan({"segments": segments, "vias": vias}, session_id=session_id, via_hole=via_hole, via_dia=via_dia, exe=exe)
     drc = None
     if verify_drc:

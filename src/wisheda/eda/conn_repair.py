@@ -414,7 +414,100 @@ def _build_bridge(net, anchor_a, anchor_b, pads_by_net, extra, spec, layer_hint=
     return None
 
 
-def plan_bridges(pads_by_net, segments, vias, spec, bounds=None, *, pad_radius=DEFAULT_PAD_RADIUS, max_bridges=64, tol=_CONNECT_TOL):
+def _hole_radius(hole):
+    try:
+        if not isinstance(hole, (list, tuple)) or not hole:
+            return 0.0
+        kind = str(hole[0]).upper()
+        if kind == "ROUND":
+            return float(hole[1]) / 2.0
+        if kind in ("RECT", "RECTANGLE", "SQUARE"):
+            return float(hole[1]) / 2.0
+        if kind == "SLOT":
+            return max(float(hole[1]), float(hole[2])) / 2.0
+        if kind == "ROUND_RECT":
+            return max(float(hole[1]), float(hole[2])) / 2.0
+    except Exception:
+        pass
+    return 0.0
+
+
+def _holes_from_prims(prims_by_net):
+    holes = []
+    for _net, prims in (prims_by_net or {}).items():
+        for p in prims or []:
+            if p.get("type") != "Pad" or p.get("cx") is None or p.get("cy") is None:
+                continue
+            r = _hole_radius(p.get("hole"))
+            if r <= 0 and p.get("layer") in (12, None):
+                r = 20.0  # 部分通孔焊盘 getState_Hole 返回 null；按默认孔半径兜底
+            if r > 0:
+                holes.append((float(p["cx"]), float(p["cy"]), r))
+    return holes
+
+
+def _nudge_bridge_vias(geometry, holes, *, via_hole_r=6.0, clearance=11.8):
+    """把贴近焊盘孔的桥接过孔沿相邻走线挪开，并补一段同层线保持连通（纯函数）。"""
+    import math
+
+    if not holes or not geometry or not geometry.get("vias"):
+        return geometry
+    segs = [dict(s) for s in geometry.get("segments") or []]
+    vias = [dict(v) for v in geometry.get("vias") or []]
+    tol = 0.75
+
+    def near(ax, ay, bx, by):
+        return abs(ax - bx) <= tol and abs(ay - by) <= tol
+
+    for vi, v in enumerate(vias):
+        best = None
+        for hx, hy, hr in holes:
+            d = math.hypot(v["x"] - hx, v["y"] - hy)
+            gap = d - hr - via_hole_r
+            if gap < clearance and (best is None or d < best[0]):
+                best = (d, hx, hy, hr)
+        if best is None:
+            continue
+        d, hx, hy, hr = best
+        need = hr + via_hole_r + clearance + 2.0 - d
+        if need <= 0:
+            continue
+        adj = []
+        for si, s in enumerate(segs):
+            if near(s["x1"], s["y1"], v["x"], v["y"]):
+                adj.append((si, "a", s))
+            elif near(s["x2"], s["y2"], v["x"], v["y"]):
+                adj.append((si, "b", s))
+        if not adj:
+            continue
+        moved = False
+        for si, endkey, s in adj:
+            ax, ay = (s["x1"], s["y1"]) if endkey == "a" else (s["x2"], s["y2"])
+            ox, oy = (s["x2"], s["y2"]) if endkey == "a" else (s["x1"], s["y1"])
+            seg_len = math.hypot(ox - ax, oy - ay)
+            if seg_len < 1e-6:
+                continue  # 允许沿线延长越过原端点（不受段长限制）
+            ux, uy = (ox - ax) / seg_len, (oy - ay) / seg_len
+            if (ux * (v["x"] - hx) + uy * (v["y"] - hy)) < 0:
+                continue
+            nx, ny = v["x"] + ux * need, v["y"] + uy * need
+            if endkey == "a":
+                s["x1"], s["y1"] = nx, ny
+            else:
+                s["x2"], s["y2"] = nx, ny
+            for si2, endkey2, s2 in adj:
+                if si2 == si and endkey2 == endkey:
+                    continue
+                segs.append({"layer": s2.get("layer", 1), "x1": nx, "y1": ny, "x2": v["x"], "y2": v["y"]})
+            vias[vi] = {"x": nx, "y": ny}
+            moved = True
+            break
+        if not moved:
+            continue
+    return {"segments": segs, "vias": vias}
+
+
+def plan_bridges(pads_by_net, segments, vias, spec, bounds=None, *, pad_radius=DEFAULT_PAD_RADIUS, max_bridges=64, tol=_CONNECT_TOL, holes=None):
     """Connect every net's copper islands with A* bridges (geometry only).
 
     Pure function: given pads/segments/vias already on the board, returns
@@ -479,6 +572,8 @@ def plan_bridges(pads_by_net, segments, vias, spec, bounds=None, *, pad_radius=D
                 la = _pick_layer(fa)
                 lb = _pick_layer(fb, la)
             geometry = _build_bridge(net, (pa[0], pa[1], la), (pb[0], pb[1], lb), pads_by_net, extra, spec)
+            if holes and geometry:
+                geometry = _nudge_bridge_vias(geometry, holes)
             if not geometry or not geometry["segments"]:
                 break
             for seg in geometry["segments"]:
@@ -548,7 +643,7 @@ def _bridge_plan_from_primitives(prims_by_net, spec, pad_radius, default_width):
     pads_by_net, extra = _pads_and_extra_from_primitives(prims_by_net, pad_radius, default_width)
     segments = [item for item in extra if "x1" in item]
     vias = [item for item in extra if "x1" not in item]
-    return plan_bridges(pads_by_net, segments, vias, spec, pad_radius=pad_radius)
+    return plan_bridges(pads_by_net, segments, vias, spec, pad_radius=pad_radius, holes=_holes_from_prims(prims_by_net))
 
 
 def plan_violation_bridges(violations, prims_by_net, spec, bounds=None, *, pad_radius=DEFAULT_PAD_RADIUS, default_width=None):
@@ -562,6 +657,7 @@ def plan_violation_bridges(violations, prims_by_net, spec, bounds=None, *, pad_r
     default_width = default_width or getattr(spec, "width", 10.0)
     index = index_primitives(prims_by_net, pad_radius)
     pads_by_net, extra = _pads_and_extra_from_primitives(prims_by_net, pad_radius, default_width)
+    holes = _holes_from_prims(prims_by_net)
 
     out_segments, out_vias, details = [], [], []
     for violation in violations:
@@ -606,6 +702,8 @@ def plan_violation_bridges(violations, prims_by_net, spec, bounds=None, *, pad_r
             la = _pick_layer(fa)
             lb = _pick_layer(fb, la)
         geometry = _build_bridge(net, (pa[0], pa[1], la), (pb[0], pb[1], lb), pads_by_net, extra, spec)
+        if holes and geometry:
+            geometry = _nudge_bridge_vias(geometry, holes)
         if not geometry or not geometry["segments"]:
             details.append({"net": net, "obj1": obj1, "obj2": obj2, "ok": False, "reason": "no_path"})
             continue
@@ -714,7 +812,7 @@ try {
       if (!nm && p.getState_Net) nm = p.getState_Net() || null;
       const key = nm || "__orphan__";
       if (!out[key]) out[key] = [];
-      out[key].push({ id: id, type: "Pad", layer: (p.getState_Layer ? p.getState_Layer() : null), cx: cx, cy: cy, sx: null, sy: null, ex: null, ey: null, w: null, radius: null, num: (p.getState_PadNumber ? p.getState_PadNumber() : null), shape: (p.getState_Pad ? p.getState_Pad() : null) });
+      out[key].push({ id: id, type: "Pad", layer: (p.getState_Layer ? p.getState_Layer() : null), cx: cx, cy: cy, sx: null, sy: null, ex: null, ey: null, w: null, radius: null, num: (p.getState_PadNumber ? p.getState_PadNumber() : null), shape: (p.getState_Pad ? p.getState_Pad() : null), hole: (p.getState_Hole ? p.getState_Hole() : null) });
     }
   } catch (e) {}
   return { ok: true, nets: out };
