@@ -265,7 +265,11 @@ def route_and_apply(
             goal = gr._to_grid(best[0], best[1], spec)
             for lyr in (1, 2):
                 blocked.get(lyr, set()).discard(start)
-            start_layer = p.get("layer") if p.get("layer") in (1, 2) else 1
+            if p.get("layer") in (1, 2):
+                start_layer = p["layer"]
+            else:
+                # 通孔焊盘双面都有：跟随目标铜所在层，避免在焊盘孔旁换层打过孔
+                start_layer = best[2] if best[2] in (1, 2) else 1
             # 焊盘中心 -> A* 起点网格点 的短 stub（保证与焊盘 0 容差相交）
             sx, sy = gr._to_world(start[0], start[1], spec)
             if (sx - p["x"]) ** 2 + (sy - p["y"]) ** 2 > 1e-6:
@@ -297,7 +301,7 @@ def route_and_apply(
             import dataclasses as _dc
 
             bridge_clearance = max(clearance, 16.0)
-            bridge_spec = _dc.replace(spec, clearance=bridge_clearance, via_cost=max(spec.via_cost, 300.0), layer_pref={1: "h"})
+            bridge_spec = _dc.replace(spec, clearance=bridge_clearance, via_cost=max(spec.via_cost, 300.0))
             drc = conn_repair.repair_until_clean(
                 session_id=session_id,
                 spec=bridge_spec,

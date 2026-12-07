@@ -324,6 +324,16 @@ def net_components(features, tol=_CONNECT_TOL):
 # ---------------------------------------------------------------------------
 # Pure planning
 # ---------------------------------------------------------------------------
+def _common_layer(fa, fb):
+    """两端锚点都存在的共同层；通孔焊盘/过孔含两层，故通常能同层桥接、免过孔。"""
+    common = set(fa.get("layers") or ()) & set(fb.get("layers") or ())
+    if gr.TOP in common:
+        return gr.TOP
+    if gr.BOTTOM in common:
+        return gr.BOTTOM
+    return None
+
+
 def _pick_layer(feature, hint=None):
     layers = feature["layers"]
     if hint in layers:
@@ -462,8 +472,12 @@ def plan_bridges(pads_by_net, segments, vias, spec, bounds=None, *, pad_radius=D
             if best is None:
                 break
             _, fa, fb, pa, pb = best
-            la = _pick_layer(fa)
-            lb = _pick_layer(fb, la)
+            common = _common_layer(fa, fb)
+            if common is not None:
+                la = lb = common
+            else:
+                la = _pick_layer(fa)
+                lb = _pick_layer(fb, la)
             geometry = _build_bridge(net, (pa[0], pa[1], la), (pb[0], pb[1], lb), pads_by_net, extra, spec)
             if not geometry or not geometry["segments"]:
                 break
@@ -513,7 +527,19 @@ def _pads_and_extra_from_primitives(prims_by_net, pad_radius, default_width):
                     "net": net, "x": feature["points"][0][0], "y": feature["points"][0][1],
                     "radius": feature["half"],
                 })
-        pads_by_net[net] = pads
+        # 去重：同坐标焊盘优先保留“有 id / 双层(None)”的 typed 版本，避免桥接挑到单层副本而在焊盘孔旁打孔
+        dedup = {}
+        for pad in pads:
+            key = (round(pad["x"] * 10), round(pad["y"] * 10))
+            old = dedup.get(key)
+            if old is None:
+                dedup[key] = pad
+                continue
+            new_score = (1 if pad.get("id") else 0) + (1 if pad.get("layer") is None else 0)
+            old_score = (1 if old.get("id") else 0) + (1 if old.get("layer") is None else 0)
+            if new_score > old_score:
+                dedup[key] = pad
+        pads_by_net[net] = list(dedup.values())
     return pads_by_net, extra
 
 
@@ -573,8 +599,12 @@ def plan_violation_bridges(violations, prims_by_net, spec, bounds=None, *, pad_r
             details.append({"net": net, "obj1": obj1, "obj2": obj2, "ok": False, "reason": "no geometry"})
             continue
         _, pa, pb = gap
-        la = _pick_layer(fa)
-        lb = _pick_layer(fb, la)
+        common = _common_layer(fa, fb)
+        if common is not None:
+            la = lb = common
+        else:
+            la = _pick_layer(fa)
+            lb = _pick_layer(fb, la)
         geometry = _build_bridge(net, (pa[0], pa[1], la), (pb[0], pb[1], lb), pads_by_net, extra, spec)
         if not geometry or not geometry["segments"]:
             details.append({"net": net, "obj1": obj1, "obj2": obj2, "ok": False, "reason": "no_path"})
