@@ -180,7 +180,6 @@ def route_and_apply(
         edge=edge,
     )
     res = gr.route_all(pads_by_net, spec, bounds=bounds, max_orders=max_orders)
-    _connectivity_repair(pads_by_net, res, spec, bounds, width)
 
     segments, vias = [], []
     for net, r in (res.get("routes") or {}).items():
@@ -189,19 +188,58 @@ def route_and_apply(
         for v in r.get("vias") or []:
             vias.append({"net": net, "x": v["x"], "y": v["y"]})
 
-    # 焊盘逃逸段：焊盘中心 -> 最近网格点，保证网格路径端点与焊盘相连（消除 No Connection）
-    stubs = []
+    # 焊盘逃逸：从焊盘用**A*（硬障碍、必要时过孔）**接到该网络已布铜的最近端点
+    endpoints_by_net = {}
+    for s in segments:
+        endpoints_by_net.setdefault(s["net"], []).append((s["x1"], s["y1"], s.get("layer", 1)))
+        endpoints_by_net.setdefault(s["net"], []).append((s["x2"], s["y2"], s.get("layer", 1)))
+    extra = [
+        {"net": s["net"], "layer": s["layer"], "x1": s["x1"], "y1": s["y1"], "x2": s["x2"], "y2": s["y2"], "w": s.get("w", width)}
+        for s in segments
+    ]
+    for v in vias:
+        extra.append({"net": v["net"], "x": v["x"], "y": v["y"], "radius": max(width, spec.clearance) / 2.0})
+    add_segs, add_vias = [], []
     for net, pads in pads_by_net.items():
+        eps = endpoints_by_net.get(net, [])
+        if not eps:
+            continue
         for p in pads:
-            gi = int(round((p["x"] - minx) / pitch))
-            gj = int(round((p["y"] - miny) / pitch))
-            nx = minx + gi * pitch
-            ny = miny + gj * pitch
-            if abs(nx - p["x"]) < 1e-6 and abs(ny - p["y"]) < 1e-6:
+            # 优先同层/通孔兼容的最近端点；没有兼容端点时退回任意最近（A* 会过孔换层）
+            best, bd, best_any, bd_any = None, None, None, None
+            for e in eps:
+                d = (e[0] - p["x"]) ** 2 + (e[1] - p["y"]) ** 2
+                if bd_any is None or d < bd_any:
+                    bd_any, best_any = d, e
+                compatible = (p.get("layer") not in (1, 2)) or (e[2] == p.get("layer"))
+                if compatible and (bd is None or d < bd):
+                    bd, best = d, e
+            if best is None:
+                best, bd = best_any, bd_any
+            if best is None:
                 continue
-            layer = p.get("layer") if p.get("layer") in (1, 2) else 1
-            stubs.append({"net": net, "layer": layer, "x1": p["x"], "y1": p["y"], "x2": nx, "y2": ny, "w": width})
-    segments = stubs + segments
+            compatible_now = (p.get("layer") not in (1, 2)) or (best[2] == p.get("layer"))
+            if compatible_now and bd is not None and bd <= (p.get("half", 25.0) + 0.5) ** 2:
+                continue
+            blocked = gr.build_blocked(pads_by_net, extra, bounds, spec).for_net(net)
+            start = gr._to_grid(p["x"], p["y"], spec)
+            goal = gr._to_grid(best[0], best[1], spec)
+            for lyr in (1, 2):
+                blocked.get(lyr, set()).discard(start)
+            start_layer = p.get("layer") if p.get("layer") in (1, 2) else 1
+            path = gr.astar(start, goal, blocked, spec, start_layer, max_expand=2_000_000)
+            if path is None:
+                continue
+            world = [(gr._to_world(i, j, spec)[0], gr._to_world(i, j, spec)[1], lyr) for i, j, lyr in path]
+            geo = gr.path_to_geometry(world)
+            add_segs.extend([dict(sg, net=net, w=width) for sg in geo["segments"]])
+            add_vias.extend([dict(v, net=net) for v in geo["vias"]])
+            for sg in geo["segments"]:
+                extra.append({"net": net, "layer": sg["layer"], "x1": sg["x1"], "y1": sg["y1"], "x2": sg["x2"], "y2": sg["y2"], "w": width})
+            for v in geo["vias"]:
+                extra.append({"net": net, "x": v["x"], "y": v["y"], "radius": max(width, spec.clearance) / 2.0})
+    segments.extend(add_segs)
+    vias.extend(add_vias)
 
     outline = {"skipped": True}
     if not PR.has_outline(session_id=session_id, exe=exe):
