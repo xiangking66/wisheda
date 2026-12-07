@@ -44,5 +44,6 @@
 - **过孔** `PCB_PrimitiveVia.create(net, x, y, holeDiameter, diameter)`：mil；**没有层范围参数**，通孔默认 TOP→BOTTOM；默认约 0.305/0.610mm（12/24mil）。
 - **板框** `PCB_PrimitivePolyline.create('', 11, polygon, width, lock)`，polygon 由 `pcb_MathPolygon.createPolygon([...])` 生成；**必须闭合**，否则后端静默降级为普通 Line；source 数组为 SVG 坐标(Y 向下)，PCB 坐标拼入时注意 Y 翻转。
 - **设计规则** `getCurrentRuleConfiguration().config`：`Spacing['Safe Spacing'][默认].tables[layer].content[row][col]`（下三角矩阵，`max(i,j)` 行、`min` 列）；**unit 是 mm**。默认：Track 线宽 0.254mm(10mil)、Track-Track 0.102mm(4mil)、Track-SMD 0.152mm(6mil)、hole2hole 0.3mm(12mil)。
+- **hole2hole 已参数化（W014）**：孔到孔由 `agent.hole_rules` 统一生成过孔禁布区（孔半径 + 净空 + 过孔孔半径），默认 5mil、下限 5mil，可读工程规则或 `--hole-rule` 覆盖；布线内部不再写死 12mil / 11.8mil。
 - `getNetRules()` 的 `Track / Safe Spacing / Via Size` 是**规则名字符串**，不是数值；`'default'`/`null` 需回查 config。
 - **焊盘几何**：`getAllPrimitivesByNet` 返回序列化对象；用 `defaultPadShapeAspect`（mil，如 `['ELLIPSE',63,63]`）与 `holeAspect`；`topWidth/topHeight` 是 **10mil 内部单位**，勿直接用；`layerId=12` 为通孔焊盘（两层都算）。`primitiveTypes` 过滤参数不可靠，建议省略后按 `pcbItemPrimitiveType` 自行过滤（直线是 `'Track'` 不是 `'Line'`）。

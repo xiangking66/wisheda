@@ -5,7 +5,9 @@
 - 栅格化障碍：其它网络的焊盘/过孔/走线，加上板边与已布铜线（硬障碍）；
 - 8 邻域（0/45/90°）A\\* 迷宫搜索，转弯 / 过孔都计代价，octile 启发；
 - 每个网络用 MST 拆成若干焊盘对，逐对布线；
-- 枚举网络布线顺序，逐对硬障碍布线，取"评分最低 + 失败最少"的方案。
+- 枚举网络布线顺序，逐对硬障碍布线，取"评分最低 + 失败最少"的方案；
+- 通孔焊盘的孔按 ``hole_clearance`` 膨胀成**过孔禁布区**，过孔不得贴孔；
+  ``eda.route_grid`` 按实测 DRC 使用 11.8mil。
 
 坐标系与单位
 ------------
@@ -27,6 +29,8 @@ import heapq
 import itertools
 import math
 from dataclasses import dataclass, field
+
+from . import hole_rules as hr
 
 TOP = 1
 BOTTOM = 2
@@ -77,6 +81,12 @@ class GridSpec:
     edge: float = 0.0
     # 过孔禁放区：[(x, y, r)]，只限制换层过孔的落点，不阻挡走线。
     via_keepouts: tuple = ()
+    # 孔到孔净空（mil）：过孔孔边到焊盘孔边的最小距离；route_grid 默认 11.8mil。
+    hole_clearance: float = hr.DEFAULT_HOLE_CLEARANCE
+    # 过孔孔径（mil）：用于把焊盘孔膨胀成过孔禁布区。
+    via_hole: float = hr.DEFAULT_VIA_HOLE
+    # 是否按焊盘孔自动生成过孔禁布区（与 via_keepouts 取并集）。
+    hole_keepout: bool = True
 
 
 class BlockedCells(dict):
@@ -401,11 +411,32 @@ def build_blocked(pads_by_net, extra_tracks, bounds, spec: GridSpec) -> BlockedM
                 _pad_layers(pad, layers),
             )
 
+    # 过孔禁布区 = 显式 via_keepouts ∪ 由焊盘孔自动生成的圆。
+    # 半径 = 焊盘孔半径 + hole_clearance + 过孔孔半径，落在区内即视为孔到孔不达标。
+    keepouts = list(getattr(spec, "via_keepouts", ()) or ())
+    if getattr(spec, "hole_keepout", True):
+        for per_pads in pads_by_net.values():
+            keepouts.extend(
+                hr.build_via_keepouts(
+                    per_pads,
+                    hole_clearance=spec.hole_clearance,
+                    via_hole=spec.via_hole,
+                )
+            )
+        for track in extra_tracks or []:
+            hole_r = track.get("hole_r")
+            if hole_r and track.get("x") is not None and track.get("y") is not None:
+                keepouts.append(
+                    (
+                        float(track["x"]),
+                        float(track["y"]),
+                        float(hole_r) + float(spec.hole_clearance) + float(spec.via_hole) / 2.0,
+                    )
+                )
     via_blocked = set()
-    _keepouts = getattr(spec, "via_keepouts", ()) or ()
-    if _keepouts:
+    if keepouts:
         _tmp = {0: set()}
-        for kx, ky, kr in _keepouts:
+        for kx, ky, kr in keepouts:
             _raster_circle(float(kx), float(ky), float(kr), spec, _tmp, (0,))
         via_blocked = _tmp[0]
 
@@ -494,7 +525,16 @@ def _reconstruct(prev: dict, state) -> list:
     return out
 
 
-def astar(start, goal, blocked, spec: GridSpec, layer=TOP, *, max_expand: int = 2_000_000):
+def astar(
+    start,
+    goal,
+    blocked,
+    spec: GridSpec,
+    layer=TOP,
+    *,
+    goal_layer=None,
+    max_expand: int = 2_000_000,
+):
     """8 邻域 A\\* 迷宫搜索。
 
     参数
@@ -506,6 +546,7 @@ def astar(start, goal, blocked, spec: GridSpec, layer=TOP, *, max_expand: int = 
     spec : GridSpec
         提供 ``via_cost`` / ``turn_cost`` / ``layer_pref`` / 层集合。
     layer : 起始层。
+    goal_layer : 可选目标层；若给出，路径必须在**真实换层**后到达该层。
 
     返回
     ----
@@ -523,6 +564,8 @@ def astar(start, goal, blocked, spec: GridSpec, layer=TOP, *, max_expand: int = 
     layers = _norm_layers(spec)
     if layer not in layers:
         layer = layers[0]
+    if goal_layer not in layers:
+        goal_layer = None
 
     s = (int(start[0]), int(start[1]))
     g = (int(goal[0]), int(goal[1]))
@@ -565,7 +608,7 @@ def astar(start, goal, blocked, spec: GridSpec, layer=TOP, *, max_expand: int = 
         if g_cost > best.get(state, float("inf")) + 1e-9:
             continue
         i, j, lyr, incoming = state
-        if (i, j) == g:
+        if (i, j) == g and (goal_layer is None or lyr == goal_layer):
             return _reconstruct(prev, state)
         if len(best) > max_expand:
             break
@@ -649,21 +692,32 @@ def astar_world(start_world, goal_world, blocked, spec: GridSpec, layer=TOP, *, 
     start_layer = int(start_world[2]) if len(start_world) >= 3 and start_world[2] in LAYERS else layer
     if start_layer not in _norm_layers(spec):
         start_layer = layer
+    goal_layer = int(goal_world[2]) if len(goal_world) >= 3 and goal_world[2] in LAYERS else None
+    if goal_layer not in _norm_layers(spec):
+        goal_layer = None
 
-    grid_path = astar(s, g, blocked, spec, start_layer, max_expand=max_expand)
+    grid_path = astar(
+        s,
+        g,
+        blocked,
+        spec,
+        start_layer,
+        goal_layer=goal_layer,
+        max_expand=max_expand,
+    )
     if grid_path is None:
         return None
-    goal_layer = int(goal_world[2]) if len(goal_world) >= 3 and goal_world[2] in LAYERS else grid_path[-1][2]
+    if goal_layer is None:
+        goal_layer = grid_path[-1][2]
+    elif grid_path[-1][2] != goal_layer:
+        return None
 
     world = [(_to_world(i, j, spec)[0], _to_world(i, j, spec)[1], lyr) for i, j, lyr in grid_path]
     if world and world[0][2] == start_layer:
         world[0] = (float(start_world[0]), float(start_world[1]), start_layer)
     else:
         world.insert(0, (float(start_world[0]), float(start_world[1]), start_layer))
-    if world[-1][2] == goal_layer:
-        world[-1] = (float(goal_world[0]), float(goal_world[1]), goal_layer)
-    else:
-        world.append((float(goal_world[0]), float(goal_world[1]), goal_layer))
+    world[-1] = (float(goal_world[0]), float(goal_world[1]), goal_layer)
 
     deduped = []
     for point in world:
@@ -856,7 +910,17 @@ def _route_order(pads_by_net, order, spec, bounds, base_extra, layer, max_expand
         for pad_a, pad_b in split_net_pairs(pads):
             start = _to_grid(pad_a["x"], pad_a["y"], spec)
             goal = _to_grid(pad_b["x"], pad_b["y"], spec)
-            grid_path = astar(start, goal, blocked, spec, layer, max_expand=max_expand)
+            start_layer = pad_a.get("layer") if pad_a.get("layer") in LAYERS else layer
+            goal_layer = pad_b.get("layer") if pad_b.get("layer") in LAYERS else None
+            grid_path = astar(
+                start,
+                goal,
+                blocked,
+                spec,
+                start_layer,
+                goal_layer=goal_layer,
+                max_expand=max_expand,
+            )
             if grid_path is None:
                 failed.append(
                     {"net": net, "pair": (_pad_ref(pad_a), _pad_ref(pad_b)), "reason": "no_path"}
@@ -894,6 +958,7 @@ def _route_order(pads_by_net, order, spec, bounds, base_extra, layer, max_expand
                         "x": via["x"],
                         "y": via["y"],
                         "radius": max(spec.width, spec.clearance) / 2.0,
+                        "hole_r": spec.via_hole / 2.0,
                     }
                 )
 

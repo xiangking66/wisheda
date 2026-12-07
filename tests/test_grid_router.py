@@ -7,6 +7,7 @@ from wisheda.agent.grid_router import (
     TOP,
     GridSpec,
     astar,
+    astar_world,
     build_blocked,
     path_to_geometry,
     route_all,
@@ -271,6 +272,88 @@ class RouteAllTest(unittest.TestCase):
         snapshot = {"A": [dict(p) for p in pads["A"]]}
         route_all(pads, self.spec)
         self.assertEqual(pads, snapshot)
+
+
+class HoleKeepoutRoutingTest(unittest.TestCase):
+    """W013: THT holes must stay outside via keepouts without losing routing."""
+
+    def setUp(self):
+        self.hole_r = 19.685  # 39.37mil THT drill
+        self.via_hole = 12.0
+        self.hole_clearance = 11.8
+        self.need_center = self.hole_r + self.via_hole / 2.0 + self.hole_clearance
+        self.spec = GridSpec(
+            origin_x=-100.0,
+            origin_y=-100.0,
+            pitch=5.0,
+            width=10.0,
+            clearance=8.0,
+            pad_radius=25.0,
+            hole_clearance=self.hole_clearance,
+            via_hole=self.via_hole,
+        )
+        self.bounds = (-80.0, -100.0, 300.0, 100.0)
+
+    def test_cross_layer_route_uses_real_legal_via(self):
+        pads = {
+            "N": [{"x": 0.0, "y": 0.0, "half": 20.0},
+                  {"x": 200.0, "y": 0.0, "half": 20.0, "layer": BOTTOM}],
+            "H": [{"x": 100.0, "y": 0.0, "half": 20.0, "hole_r": self.hole_r}],
+        }
+        blocked = build_blocked(pads, [], self.bounds, self.spec).for_net("N")
+        world = astar_world((0.0, 0.0, TOP), (200.0, 0.0, BOTTOM), blocked, self.spec, TOP)
+        self.assertIsNotNone(world)
+        self.assertEqual(world[0], (0.0, 0.0, TOP))
+        self.assertEqual(world[-1], (200.0, 0.0, BOTTOM))
+        geo = path_to_geometry(world)
+        self.assertTrue(geo["vias"])
+        for via in geo["vias"]:
+            self.assertGreaterEqual(
+                math.hypot(via["x"] - 100.0, via["y"]),
+                self.need_center,
+            )
+
+    def test_via_keepout_at_start_forces_away_before_layer_change(self):
+        pads = {"N": [{"x": 0.0, "y": 0.0, "half": 20.0, "hole_r": self.hole_r}]}
+        blocked = build_blocked(pads, [], self.bounds, self.spec).for_net("N")
+        world = astar_world((0.0, 0.0, TOP), (100.0, 0.0, BOTTOM), blocked, self.spec, TOP)
+        self.assertIsNotNone(world)
+        geo = path_to_geometry(world)
+        self.assertTrue(geo["vias"])
+        for via in geo["vias"]:
+            self.assertGreater(
+                math.hypot(via["x"], via["y"]),
+                self.need_center,
+            )
+
+    def test_keepouts_do_not_block_same_layer_detour(self):
+        pads = {"H": [{"x": 100.0, "y": 0.0, "half": 20.0, "hole_r": self.hole_r}]}
+        blocked = build_blocked(pads, [], self.bounds, self.spec).for_net("N")
+        world = astar_world((0.0, 0.0, TOP), (200.0, 0.0, TOP), blocked, self.spec, TOP)
+        self.assertIsNotNone(world)
+        self.assertTrue(all(layer == TOP for _x, _y, layer in world))
+        self.assertEqual(path_to_geometry(world)["vias"], [])
+
+    def test_route_all_keeps_connectivity_with_hole_keepouts(self):
+        pads = {
+            "N": [{"x": 0.0, "y": 0.0, "half": 20.0, "hole_r": self.hole_r},
+                  {"x": 200.0, "y": 0.0, "half": 20.0, "layer": BOTTOM}],
+        }
+        result = route_all(pads, self.spec, bounds=self.bounds, max_orders=1)
+        self.assertEqual(result["failed"], [])
+        self.assertTrue(result["routes"]["N"]["segments"])
+        for via in result["routes"]["N"]["vias"]:
+            self.assertGreaterEqual(
+                math.hypot(via["x"], via["y"]),
+                self.need_center,
+            )
+
+    def test_existing_via_hole_also_creates_keepout(self):
+        tracks = [{"net": "X", "x": 100.0, "y": 0.0, "radius": 8.0, "hole_r": 6.0}]
+        blocked = build_blocked({}, tracks, self.bounds, self.spec)
+        # origin=( -100,-100), pitch=5 -> (100,0) is grid (40,20).
+        self.assertIn((40, 20), blocked.via_blocked)
+        self.assertNotIn((20, 20), blocked.via_blocked)
 
 
 if __name__ == "__main__":

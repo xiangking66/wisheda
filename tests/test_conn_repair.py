@@ -262,5 +262,118 @@ class RepairLoopTest(unittest.TestCase):
         self.assertTrue(self.tracks)
 
 
+class NudgeBridgeViasTest(unittest.TestCase):
+    """过孔贴孔时按 hole_clearance 沿走线挪位（含焊盘 escape stub 反向延长）。"""
+
+    def _geometry(self):
+        return {
+            "segments": [{"layer": 1, "x1": 8.0, "y1": 0.0, "x2": 18.0, "y2": 0.0}],
+            "vias": [{"x": 18.0, "y": 0.0}],
+        }
+
+    def test_relaxed_rule_keeps_via(self):
+        holes = [(0.0, 0.0, 6.0)]
+        geo = cr._nudge_bridge_vias(self._geometry(), holes, via_hole_r=6.0, clearance=5.0)
+        self.assertAlmostEqual(geo["vias"][0]["x"], 18.0)
+
+    def test_strict_rule_moves_via_away_from_pad(self):
+        holes = [(0.0, 0.0, 6.0)]
+        geo = cr._nudge_bridge_vias(self._geometry(), holes, via_hole_r=6.0, clearance=12.0)
+        # 孔边净空 6 → 12mil：过孔必须外移，且挪位后所有相接端点一起移动。
+        vx = geo["vias"][0]["x"]
+        self.assertGreater(vx, 18.0)
+        self.assertGreaterEqual(abs(vx) - 6.0 - 6.0, 12.0)
+        self.assertAlmostEqual(geo["segments"][0]["x2"], vx)
+
+    def test_nudge_preserves_net_and_both_layer_stubs(self):
+        geometry = {
+            "segments": [
+                {"net": "N", "layer": 1, "x1": 0.0, "y1": 0.0, "x2": 18.0, "y2": 0.0},
+                {"net": "N", "layer": 2, "x1": 18.0, "y1": 0.0, "x2": 100.0, "y2": 0.0},
+            ],
+            "vias": [{"net": "N", "x": 18.0, "y": 0.0, "radius": 12.0}],
+        }
+        holes = [(0.0, 0.0, 19.685)]  # 39.37mil THT drill
+        geo = cr._nudge_bridge_vias(
+            geometry,
+            holes,
+            via_hole_r=6.0,
+            clearance=cr.HOLE_TO_HOLE_CLEARANCE,
+        )
+        via = geo["vias"][0]
+        self.assertEqual(via["net"], "N")
+        self.assertEqual(via["radius"], 12.0)
+        self.assertGreaterEqual(
+            math.hypot(via["x"], via["y"]),
+            19.685 + 6.0 + cr.HOLE_TO_HOLE_CLEARANCE + 2.0,
+        )
+        self.assertEqual(geo["segments"][0]["x2"], via["x"])
+        self.assertEqual(geo["segments"][1]["x1"], via["x"])
+        self.assertEqual(geo["segments"][0]["x1"], 0.0)
+        self.assertEqual(geo["segments"][1]["x2"], 100.0)
+
+    def test_nudge_separates_two_vias_hole_to_hole(self):
+        geometry = {
+            "segments": [
+                {"net": "A", "layer": 1, "x1": 0.0, "y1": 0.0, "x2": 18.0, "y2": 0.0},
+                {"net": "B", "layer": 1, "x1": 0.0, "y1": 20.0, "x2": 26.0, "y2": 20.0},
+            ],
+            "vias": [
+                {"net": "A", "x": 18.0, "y": 0.0},
+                {"net": "B", "x": 26.0, "y": 20.0},
+            ],
+        }
+        geo = cr._nudge_bridge_vias(
+            geometry,
+            [],
+            via_hole_r=6.0,
+            clearance=cr.HOLE_TO_HOLE_CLEARANCE,
+        )
+        a, b = geo["vias"]
+        self.assertGreaterEqual(
+            math.hypot(a["x"] - b["x"], a["y"] - b["y"]),
+            12.0 + cr.HOLE_TO_HOLE_CLEARANCE,
+        )
+
+
+class HoleSourceTest(unittest.TestCase):
+    def test_tht_hole_radius_comes_from_hole_aspect(self):
+        prims = {
+            "N": [
+                {
+                    "id": 1,
+                    "type": "Pad",
+                    "layer": 12,
+                    "cx": 90.9,
+                    "cy": -454.9,
+                    "hole": ["ROUND", 39.37],
+                }
+            ]
+        }
+        self.assertEqual(cr._holes_from_prims(prims), [(90.9, -454.9, 19.685)])
+
+    def test_tht_without_hole_aspect_uses_task_fallback(self):
+        prims = {"N": [{"id": 1, "type": "Pad", "layer": 12, "cx": 0, "cy": 0}]}
+        self.assertEqual(cr._holes_from_prims(prims), [(0.0, 0.0, cr.DEFAULT_THT_HOLE_RADIUS)])
+
+    def test_holes_from_pads_skips_smd_and_keeps_explicit_hole_radius(self):
+        pads = {
+            "N": [
+                {"x": 0, "y": 0, "half": 20, "hole_r": 19.685},
+                {"x": 100, "y": 0, "half": 10, "layer": 1},
+            ]
+        }
+        self.assertEqual(cr.holes_from_pads(pads), [(0.0, 0.0, 19.685)])
+
+    def test_keepout_includes_both_hole_radii_and_clearance(self):
+        keepouts = cr.via_keepouts_from_holes(
+            [(90.9, -454.9, 19.685)],
+            via_hole=12.0,
+            clearance=11.8,
+            safety=0.0,
+        )
+        self.assertEqual(keepouts, ((90.9, -454.9, 37.485),))
+
+
 if __name__ == "__main__":
     unittest.main()

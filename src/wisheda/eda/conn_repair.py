@@ -35,6 +35,10 @@ from . import client, route2
 
 DEFAULT_PAD_RADIUS = 25.0
 _CONNECT_TOL = 0.6
+HOLE_TO_HOLE_CLEARANCE = 11.811  # DRC 1.1811 x 10mil
+DEFAULT_VIA_HOLE = 12.0
+DEFAULT_THT_HOLE_RADIUS = 19.7
+VIA_KEEPOUT_SAFETY = 0.75
 
 
 # ---------------------------------------------------------------------------
@@ -402,13 +406,39 @@ def _via_feature(via):
     }
 
 
-def _build_bridge(net, anchor_a, anchor_b, pads_by_net, extra, spec, layer_hint=None):
+def _build_bridge(
+    net,
+    anchor_a,
+    anchor_b,
+    pads_by_net,
+    extra,
+    spec,
+    layer_hint=None,
+    *,
+    holes=None,
+    via_hole=DEFAULT_VIA_HOLE,
+):
     """A* a single bridge between two world anchors; returns geometry or None."""
-    blocked = gr.build_blocked(pads_by_net, extra, None, _block_spec(spec)).for_net(net)
+    bridge_spec = _block_spec(spec)
+    keepouts = list(getattr(bridge_spec, "via_keepouts", ()) or ())
+    if holes:
+        keepouts.extend(
+            via_keepouts_from_holes(
+                holes,
+                via_hole=via_hole,
+                clearance=getattr(bridge_spec, "hole_clearance", HOLE_TO_HOLE_CLEARANCE),
+            )
+        )
+    if keepouts:
+        try:
+            bridge_spec = dataclasses.replace(bridge_spec, via_keepouts=tuple(keepouts))
+        except Exception:
+            pass
+    blocked = gr.build_blocked(pads_by_net, extra, None, bridge_spec).for_net(net)
     start_tuple = (anchor_a[0], anchor_a[1], anchor_a[2])
     goal_tuple = (anchor_b[0], anchor_b[1], anchor_b[2])
     for start_layer in (anchor_a[2], anchor_b[2]):
-        world = gr.astar_world(start_tuple, goal_tuple, blocked, spec, start_layer)
+        world = gr.astar_world(start_tuple, goal_tuple, blocked, bridge_spec, start_layer)
         if world:
             return gr.path_to_geometry(world)
     return None
@@ -432,6 +462,43 @@ def _hole_radius(hole):
     return 0.0
 
 
+def via_keepouts_from_holes(
+    holes,
+    *,
+    via_hole=DEFAULT_VIA_HOLE,
+    clearance=HOLE_TO_HOLE_CLEARANCE,
+    safety=VIA_KEEPOUT_SAFETY,
+):
+    """Return A* via keepouts ``[(x, y, centre_radius)]`` for pad holes.
+
+    ``holes`` entries are ``(x, y, hole_radius)``. The returned radius is the
+    minimum allowed centre distance for a via: both hole radii plus the required
+    hole-to-hole clearance and a small grid-quantisation guard.
+    """
+    via_hole_r = float(via_hole) / 2.0
+    pad = float(clearance) + via_hole_r + max(0.0, float(safety))
+    return tuple((float(x), float(y), float(r) + pad) for x, y, r in holes or ())
+
+
+def holes_from_pads(pads_by_net, *, default_tht_radius=DEFAULT_THT_HOLE_RADIUS):
+    """Collect THT pad holes as ``(x, y, radius)`` from routed pad dicts."""
+    holes = []
+    for pads in (pads_by_net or {}).values():
+        for pad in pads or []:
+            if pad.get("layer") in (gr.TOP, gr.BOTTOM):
+                continue
+            x, y = pad.get("x"), pad.get("y")
+            if x is None or y is None:
+                continue
+            radius = pad.get("hole_r")
+            if radius is None:
+                radius = _hole_radius(pad.get("hole"))
+            if not radius or float(radius) <= 0:
+                radius = min(float(pad.get("half", default_tht_radius)), float(default_tht_radius))
+            holes.append((float(x), float(y), float(radius)))
+    return holes
+
+
 def _holes_from_prims(prims_by_net):
     holes = []
     for _net, prims in (prims_by_net or {}).items():
@@ -439,19 +506,37 @@ def _holes_from_prims(prims_by_net):
             if p.get("type") != "Pad" or p.get("cx") is None or p.get("cy") is None:
                 continue
             r = _hole_radius(p.get("hole"))
+            if r <= 0 and p.get("hole_r") is not None:
+                r = float(p["hole_r"])
             if r <= 0 and p.get("layer") in (12, None):
-                r = 20.0  # 部分通孔焊盘 getState_Hole 返回 null；按默认孔半径兜底
+                # Serialized THT pads do not always expose getState_Hole().
+                r = DEFAULT_THT_HOLE_RADIUS
             if r > 0:
                 holes.append((float(p["cx"]), float(p["cy"]), r))
     return holes
 
 
-def _nudge_bridge_vias(geometry, holes, *, via_hole_r=6.0, clearance=11.8):
-    """把贴近焊盘孔的桥接过孔沿相邻走线挪开，并补一段同层线保持连通（纯函数）。"""
-    import math
+def _via_hole_gap(via, hole, *, via_hole_r):
+    return math.hypot(float(via["x"]) - hole[0], float(via["y"]) - hole[1]) - float(hole[2]) - float(via_hole_r)
 
-    if not holes or not geometry or not geometry.get("vias"):
+
+def _nudge_bridge_vias(
+    geometry,
+    holes,
+    *,
+    via_hole_r=DEFAULT_VIA_HOLE / 2.0,
+    clearance=HOLE_TO_HOLE_CLEARANCE,
+    safety=2.0,
+):
+    """Move vias out of pad-hole keepouts while preserving copper connectivity.
+
+    A via is represented by every segment endpoint meeting at its ``(x, y)``.
+    Moving the via therefore moves *all* those endpoints; no layer stub is left
+    behind and the original ``net``/metadata stay attached to the via.
+    """
+    if not geometry or not geometry.get("vias"):
         return geometry
+    holes = list(holes or ())
     segs = [dict(s) for s in geometry.get("segments") or []]
     vias = [dict(v) for v in geometry.get("vias") or []]
     tol = 0.75
@@ -460,50 +545,88 @@ def _nudge_bridge_vias(geometry, holes, *, via_hole_r=6.0, clearance=11.8):
         return abs(ax - bx) <= tol and abs(ay - by) <= tol
 
     for vi, v in enumerate(vias):
-        best = None
-        for hx, hy, hr in holes:
-            d = math.hypot(v["x"] - hx, v["y"] - hy)
-            gap = d - hr - via_hole_r
-            if gap < clearance and (best is None or d < best[0]):
-                best = (d, hx, hy, hr)
-        if best is None:
+        other_via_holes = [
+            (float(vj["x"]), float(vj["y"]), float(via_hole_r))
+            for vj_index, vj in enumerate(vias)
+            if vj_index != vi
+        ]
+        obstacles = list(holes) + other_via_holes
+        gaps = [_via_hole_gap(v, hole, via_hole_r=via_hole_r) for hole in obstacles]
+        if not gaps or min(gaps) >= float(clearance):
             continue
-        d, hx, hy, hr = best
-        need = hr + via_hole_r + clearance + 2.0 - d
-        if need <= 0:
-            continue
+
         adj = []
         for si, s in enumerate(segs):
             if near(s["x1"], s["y1"], v["x"], v["y"]):
-                adj.append((si, "a", s))
+                adj.append((si, "a"))
             elif near(s["x2"], s["y2"], v["x"], v["y"]):
-                adj.append((si, "b", s))
+                adj.append((si, "b"))
         if not adj:
             continue
-        moved = False
-        for si, endkey, s in adj:
+
+        directions = []
+        for si, endkey in adj:
+            s = segs[si]
             ax, ay = (s["x1"], s["y1"]) if endkey == "a" else (s["x2"], s["y2"])
             ox, oy = (s["x2"], s["y2"]) if endkey == "a" else (s["x1"], s["y1"])
-            seg_len = math.hypot(ox - ax, oy - ay)
-            if seg_len < 1e-6:
-                continue  # 允许沿线延长越过原端点（不受段长限制）
-            ux, uy = (ox - ax) / seg_len, (oy - ay) / seg_len
-            if (ux * (v["x"] - hx) + uy * (v["y"] - hy)) < 0:
+            length = math.hypot(ox - ax, oy - ay)
+            if length > 1e-6:
+                directions.append(((ox - ax) / length, (oy - ay) / length))
+                directions.append(((ax - ox) / length, (ay - oy) / length))
+        for k in range(8):
+            angle = k * math.pi / 4.0
+            directions.append((math.cos(angle), math.sin(angle)))
+
+        best = None
+        seen = set()
+        old_x, old_y = float(v["x"]), float(v["y"])
+        for ux, uy in directions:
+            key = (round(ux, 6), round(uy, 6))
+            if key in seen:
                 continue
-            nx, ny = v["x"] + ux * need, v["y"] + uy * need
+            seen.add(key)
+            for step in tuple(float(v) for v in range(1, 101)) + (120.0, 150.0):
+                nx, ny = old_x + ux * step, old_y + uy * step
+                trial = [
+                    math.hypot(nx - hx, ny - hy) - float(hr) - float(via_hole_r)
+                    for hx, hy, hr in obstacles
+                ]
+                if min(trial) >= float(clearance) + float(safety):
+                    dist2 = (nx - old_x) ** 2 + (ny - old_y) ** 2
+                    if best is None or dist2 < best[0]:
+                        best = (dist2, nx, ny)
+                    break
+        if best is None:
+            continue
+
+        _dist2, nx, ny = best
+        near_hole = any(
+            math.hypot(old_x - hx, old_y - hy) <= float(hr) + tol
+            for hx, hy, hr in holes
+        )
+        connector_layer = None
+        for si, endkey in adj:
+            s = segs[si]
+            if connector_layer is None:
+                connector_layer = s.get("layer", gr.TOP)
             if endkey == "a":
                 s["x1"], s["y1"] = nx, ny
             else:
                 s["x2"], s["y2"] = nx, ny
-            for si2, endkey2, s2 in adj:
-                if si2 == si and endkey2 == endkey:
-                    continue
-                segs.append({"layer": s2.get("layer", 1), "x1": nx, "y1": ny, "x2": v["x"], "y2": v["y"]})
-            vias[vi] = {"x": nx, "y": ny}
-            moved = True
-            break
-        if not moved:
-            continue
+        if near_hole and connector_layer is not None:
+            # The old via may be the only contact with a THT pad.  Keep a short
+            # same-layer trace from its old location to the relocated via.
+            connector = {
+                "layer": connector_layer,
+                "x1": old_x,
+                "y1": old_y,
+                "x2": nx,
+                "y2": ny,
+            }
+            if v.get("net") is not None:
+                connector["net"] = v["net"]
+            segs.append(connector)
+        vias[vi] = dict(v, x=nx, y=ny)
     return {"segments": segs, "vias": vias}
 
 
@@ -542,7 +665,13 @@ def plan_bridges(pads_by_net, segments, vias, spec, bounds=None, *, pad_radius=D
             "w": seg.get("w", seg.get("width", 10.0)),
         })
     for via in vias or []:
-        extra.append({"net": via.get("net"), "x": via["x"], "y": via["y"], "radius": via.get("radius", 6.0)})
+        extra.append({
+            "net": via.get("net"),
+            "x": via["x"],
+            "y": via["y"],
+            "radius": via.get("radius", 6.0),
+            "hole_r": getattr(spec, "via_hole", DEFAULT_VIA_HOLE) / 2.0,
+        })
 
     out_segments, out_vias, bridge_count = [], [], 0
     for net, features in features_by_net.items():
@@ -571,9 +700,23 @@ def plan_bridges(pads_by_net, segments, vias, spec, bounds=None, *, pad_radius=D
             else:
                 la = _pick_layer(fa)
                 lb = _pick_layer(fb, la)
-            geometry = _build_bridge(net, (pa[0], pa[1], la), (pb[0], pb[1], lb), pads_by_net, extra, spec)
-            if holes and geometry:
-                geometry = _nudge_bridge_vias(geometry, holes)
+            geometry = _build_bridge(
+                net,
+                (pa[0], pa[1], la),
+                (pb[0], pb[1], lb),
+                pads_by_net,
+                extra,
+                spec,
+                holes=holes,
+                via_hole=getattr(spec, "via_hole", DEFAULT_VIA_HOLE),
+            )
+            if geometry:
+                geometry = _nudge_bridge_vias(
+                    geometry,
+                    holes,
+                    via_hole_r=getattr(spec, "via_hole", 12.0) / 2.0,
+                    clearance=getattr(spec, "hole_clearance", 11.8),
+                )
             if not geometry or not geometry["segments"]:
                 break
             for seg in geometry["segments"]:
@@ -582,13 +725,19 @@ def plan_bridges(pads_by_net, segments, vias, spec, bounds=None, *, pad_radius=D
                 features.append(_track_feature(dict(seg, net=net)))
             for via in geometry["vias"]:
                 out_vias.append(dict(via, net=net))
-                extra.append({"net": net, "x": via["x"], "y": via["y"], "radius": max(spec.width, spec.clearance) / 2.0})
+                extra.append({
+                    "net": net,
+                    "x": via["x"],
+                    "y": via["y"],
+                    "radius": max(spec.width, spec.clearance) / 2.0,
+                    "hole_r": getattr(spec, "via_hole", DEFAULT_VIA_HOLE) / 2.0,
+                })
                 features.append(_via_feature(dict(via, net=net)))
             bridge_count += 1
     return {"segments": out_segments, "vias": out_vias, "bridges": bridge_count}
 
 
-def _pads_and_extra_from_primitives(prims_by_net, pad_radius, default_width):
+def _pads_and_extra_from_primitives(prims_by_net, pad_radius, default_width, via_hole=DEFAULT_VIA_HOLE):
     pads_by_net, extra = {}, []
     for net, primitives in (prims_by_net or {}).items():
         pads = []
@@ -621,6 +770,7 @@ def _pads_and_extra_from_primitives(prims_by_net, pad_radius, default_width):
                 extra.append({
                     "net": net, "x": feature["points"][0][0], "y": feature["points"][0][1],
                     "radius": feature["half"],
+                    "hole_r": float(via_hole) / 2.0,
                 })
         # 去重：同坐标焊盘优先保留“有 id / 双层(None)”的 typed 版本，避免桥接挑到单层副本而在焊盘孔旁打孔
         dedup = {}
@@ -640,7 +790,12 @@ def _pads_and_extra_from_primitives(prims_by_net, pad_radius, default_width):
 
 def _bridge_plan_from_primitives(prims_by_net, spec, pad_radius, default_width):
     """Fallback: build a component-based bridge plan straight from board copper."""
-    pads_by_net, extra = _pads_and_extra_from_primitives(prims_by_net, pad_radius, default_width)
+    pads_by_net, extra = _pads_and_extra_from_primitives(
+        prims_by_net,
+        pad_radius,
+        default_width,
+        via_hole=getattr(spec, "via_hole", DEFAULT_VIA_HOLE),
+    )
     segments = [item for item in extra if "x1" in item]
     vias = [item for item in extra if "x1" not in item]
     return plan_bridges(pads_by_net, segments, vias, spec, pad_radius=pad_radius, holes=_holes_from_prims(prims_by_net))
@@ -656,7 +811,12 @@ def plan_violation_bridges(violations, prims_by_net, spec, bounds=None, *, pad_r
     """
     default_width = default_width or getattr(spec, "width", 10.0)
     index = index_primitives(prims_by_net, pad_radius)
-    pads_by_net, extra = _pads_and_extra_from_primitives(prims_by_net, pad_radius, default_width)
+    pads_by_net, extra = _pads_and_extra_from_primitives(
+        prims_by_net,
+        pad_radius,
+        default_width,
+        via_hole=getattr(spec, "via_hole", DEFAULT_VIA_HOLE),
+    )
     holes = _holes_from_prims(prims_by_net)
 
     out_segments, out_vias, details = [], [], []
@@ -701,9 +861,23 @@ def plan_violation_bridges(violations, prims_by_net, spec, bounds=None, *, pad_r
         else:
             la = _pick_layer(fa)
             lb = _pick_layer(fb, la)
-        geometry = _build_bridge(net, (pa[0], pa[1], la), (pb[0], pb[1], lb), pads_by_net, extra, spec)
-        if holes and geometry:
-            geometry = _nudge_bridge_vias(geometry, holes)
+        geometry = _build_bridge(
+            net,
+            (pa[0], pa[1], la),
+            (pb[0], pb[1], lb),
+            pads_by_net,
+            extra,
+            spec,
+            holes=holes,
+            via_hole=getattr(spec, "via_hole", DEFAULT_VIA_HOLE),
+        )
+        if geometry:
+            geometry = _nudge_bridge_vias(
+                geometry,
+                holes,
+                via_hole_r=getattr(spec, "via_hole", 12.0) / 2.0,
+                clearance=getattr(spec, "hole_clearance", 11.8),
+            )
         if not geometry or not geometry["segments"]:
             details.append({"net": net, "obj1": obj1, "obj2": obj2, "ok": False, "reason": "no_path"})
             continue
@@ -712,7 +886,13 @@ def plan_violation_bridges(violations, prims_by_net, spec, bounds=None, *, pad_r
             extra.append({"net": net, "layer": seg["layer"], "x1": seg["x1"], "y1": seg["y1"], "x2": seg["x2"], "y2": seg["y2"], "w": default_width})
         for via in geometry["vias"]:
             out_vias.append(dict(via, net=net))
-            extra.append({"net": net, "x": via["x"], "y": via["y"], "radius": max(default_width, spec.clearance) / 2.0})
+            extra.append({
+                "net": net,
+                "x": via["x"],
+                "y": via["y"],
+                "radius": max(default_width, spec.clearance) / 2.0,
+                "hole_r": getattr(spec, "via_hole", DEFAULT_VIA_HOLE) / 2.0,
+            })
         details.append({"net": net, "obj1": obj1, "obj2": obj2, "ok": True,
                         "anchors": [pa, pb], "layers": [la, lb],
                         "segments": len(geometry["segments"]), "vias": len(geometry["vias"])})
@@ -789,7 +969,8 @@ try {
       w: (p.width !== undefined ? p.width : null),
       radius: (p.radius !== undefined ? p.radius : null),
       num: (p.num !== undefined ? p.num : null),
-      shape: p.defaultPadShapeAspect || null
+      shape: p.defaultPadShapeAspect || null,
+      hole: (p.getState_Hole ? p.getState_Hole() : (p.holeAspect || null))
     }));
   }
   // 补：pcb_PrimitivePad.getAll 的 pad id（DRC 的 obj1 用的是这个 id），并按坐标回填 net
@@ -925,6 +1106,8 @@ __all__ = [
     "primitive_feature",
     "index_primitives",
     "net_components",
+    "holes_from_pads",
+    "via_keepouts_from_holes",
     "plan_bridges",
     "plan_violation_bridges",
     "fetch_drc",

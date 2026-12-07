@@ -1,12 +1,15 @@
 """把纯算法网格 A* 布线（agent.grid_router）接入 EasyEDA：取真实焊盘几何 → 布线 → 批量画 Track/Via + 板框。
 
-单位统一 mil。参数默认按调研（信号 10mil、间距 8mil、过孔 12/24mil、板边 20mil）。
+单位统一 mil（``unit="mm"`` 时在入口一次性换算）。孔到孔净空由
+``agent.hole_rules`` 统一生成过孔禁布区，默认按实测 DRC 的 11.8mil 执行。
 """
 from __future__ import annotations
 
+import dataclasses as _dc
 from typing import Optional
 
 from ..agent import grid_router as gr
+from ..agent import hole_rules as hr
 from . import client, conn_repair, pcb_inspect, pcb_router as PR, pour as pour_mod, route2
 
 
@@ -35,7 +38,7 @@ for (const nm of names) {
   try { ps = await eda.pcb_Net.getAllPrimitivesByNet(nm); } catch (e) { ps = []; }
   out[nm] = (ps || [])
     .filter(p => p && p.center && p.pcbItemPrimitiveType === "Pad")
-    .map(p => ({ x: p.center.x, y: p.center.y, layer: p.layerId, shape: p.defaultPadShapeAspect || null, num: p.num }));
+    .map(p => ({ x: p.center.x, y: p.center.y, layer: p.layerId, shape: p.defaultPadShapeAspect || null, num: p.num, hole: (p.holeAspect || p.hole || (p.getState_Hole ? p.getState_Hole() : null)) }));
 }
 return { nets: out };
 '''
@@ -47,6 +50,12 @@ return { nets: out };
             d = {"x": p["x"], "y": p["y"], "half": _shape_half(p.get("shape"), pad_radius)}
             if p.get("layer") in (1, 2):
                 d["layer"] = p["layer"]
+            hole_r = hr.pad_hole_radius(
+                {"layer": p.get("layer"), "hole": p.get("hole")},
+                default_diameter=39.37,
+            )
+            if hole_r > 0:
+                d["hole_r"] = hole_r
             arr.append(d)
             allp.append(p)
         pads_by_net[net] = arr
@@ -103,7 +112,13 @@ def _connectivity_repair(pads_by_net, res, spec, bounds, width: float, max_round
         for s in r.get("segments") or []:
             extra.append({"net": net, "layer": s["layer"], "x1": s["x1"], "y1": s["y1"], "x2": s["x2"], "y2": s["y2"], "w": width})
         for v in r.get("vias") or []:
-            extra.append({"net": net, "x": v["x"], "y": v["y"], "radius": max(width, spec.clearance) / 2.0})
+            extra.append({
+                "net": net,
+                "x": v["x"],
+                "y": v["y"],
+                "radius": max(width, spec.clearance) / 2.0,
+                "hole_r": spec.via_hole / 2.0,
+            })
 
     def d2(a, b):
         return (a["x"] - b["x"]) ** 2 + (a["y"] - b["y"]) ** 2
@@ -130,7 +145,17 @@ def _connectivity_repair(pads_by_net, res, spec, bounds, width: float, max_round
             blocked = gr.build_blocked(pads_by_net, extra, bounds, spec).for_net(net)
             start = gr._to_grid(pa["x"], pa["y"], spec)
             goal = gr._to_grid(pb["x"], pb["y"], spec)
-            path = gr.astar(start, goal, blocked, spec, 1, max_expand=2_000_000)
+            start_layer = pa.get("layer") if pa.get("layer") in (1, 2) else 1
+            goal_layer = pb.get("layer") if pb.get("layer") in (1, 2) else None
+            path = gr.astar(
+                start,
+                goal,
+                blocked,
+                spec,
+                start_layer,
+                goal_layer=goal_layer,
+                max_expand=2_000_000,
+            )
             if path is None:
                 break
             world = [(gr._to_world(i, j, spec)[0], gr._to_world(i, j, spec)[1], lyr) for i, j, lyr in path]
@@ -140,7 +165,13 @@ def _connectivity_repair(pads_by_net, res, spec, bounds, width: float, max_round
             for s in geo["segments"]:
                 extra.append({"net": net, "layer": s["layer"], "x1": s["x1"], "y1": s["y1"], "x2": s["x2"], "y2": s["y2"], "w": width})
             for v in geo["vias"]:
-                extra.append({"net": net, "x": v["x"], "y": v["y"], "radius": max(width, spec.clearance) / 2.0})
+                extra.append({
+                    "net": net,
+                    "x": v["x"],
+                    "y": v["y"],
+                    "radius": max(width, spec.clearance) / 2.0,
+                    "hole_r": spec.via_hole / 2.0,
+                })
 
 
 def _orphan_pad_obstacles(pads_by_net, *, session_id: str, pad_radius: float = 25.0, exe: Optional[str] = None) -> list:
@@ -154,7 +185,9 @@ try {
   return { pads: (pads || []).map(p => ({
     x: p.getState_X ? p.getState_X() : null,
     y: p.getState_Y ? p.getState_Y() : null,
-    shape: p.getState_Pad ? p.getState_Pad() : null
+    shape: p.getState_Pad ? p.getState_Pad() : null,
+    hole: p.getState_Hole ? p.getState_Hole() : null,
+    layer: p.getState_Layer ? p.getState_Layer() : null
   })) };
 } catch (e) { return { pads: [], err: String(e) }; }
 '''
@@ -167,28 +200,58 @@ try {
         if any(abs(p["x"] - x) <= 0.5 and abs(p["y"] - y) <= 0.5 for x, y in routed):
             continue
         h = pcb_inspect._half(p.get("shape"), pad_radius)
-        out.append({"net": "__orphan__", "x": p["x"], "y": p["y"], "radius": h})
+        item = {"net": "__orphan__", "x": p["x"], "y": p["y"], "radius": h}
+        hole_r = hr.pad_hole_radius(
+            {"layer": p.get("layer"), "hole": p.get("hole")},
+            default_diameter=39.37,
+        )
+        if hole_r > 0:
+            item["hole_r"] = hole_r
+        out.append(item)
     return out
 
 
 def route_and_apply(
     *,
     session_id: str,
+    unit: str = "mil",
     pitch: float = 5.0,
     width: float = 10.0,
     clearance: float = 8.0,
+    hole_clearance: float = conn_repair.HOLE_TO_HOLE_CLEARANCE,
+    via_hole: float = 12,
+    via_dia: float = 24,
     via_cost: float = 50.0,
     turn_cost: float = 2.0,
     pad_radius: float = 25.0,
     edge: float = 20.0,
     margin: float = 100.0,
-    via_hole: float = 12,
-    via_dia: float = 24,
     max_orders: int = 8,
     verify_drc: bool = True,
     drc_rounds: int = 4,
+    pad_relief: bool = False,
     exe: Optional[str] = None,
 ) -> dict:
+    """在线 PCB 上跑网格 A* 布线并（可选）用 DRC 闭环校验。
+
+    长度参数默认 mil；``unit="mm"`` 时全部按 mm 传入并在入口换算。
+    ``hole_clearance`` 为孔到孔净空（默认 11.8mil），会按板上实际孔距自适应收紧；
+    ``pad_relief=True`` 额外给出通孔焊盘缩环宽方案（只计算，不改工程）。
+    """
+    unit_norm = (unit or "mil").strip().lower()
+    if unit_norm == "mm":
+        pitch = hr.to_mil(pitch, "mm")
+        width = hr.to_mil(width, "mm")
+        clearance = hr.to_mil(clearance, "mm")
+        hole_clearance = hr.to_mil(hole_clearance, "mm")
+        via_hole = hr.to_mil(via_hole, "mm")
+        via_dia = hr.to_mil(via_dia, "mm")
+        pad_radius = hr.to_mil(pad_radius, "mm")
+        edge = hr.to_mil(edge, "mm")
+        margin = hr.to_mil(margin, "mm")
+    elif unit_norm not in ("mil", "mils"):
+        raise ValueError(f"未知长度单位: {unit!r}（支持 mil/mm）")
+
     pads_by_net, allp = fetch_pads(session_id=session_id, pad_radius=pad_radius, exe=exe)
     if not allp:
         return {"ok": False, "error": "没有可布线的焊盘（nets/焊盘为空）"}
@@ -197,6 +260,22 @@ def route_and_apply(
     miny = min(p["y"] for p in allp) - margin
     maxy = max(p["y"] for p in allp) + margin
     bounds = (minx, miny, maxx, maxy)
+    orphans = _orphan_pad_obstacles(pads_by_net, session_id=session_id, pad_radius=pad_radius, exe=exe)
+
+    # 孔到孔：先量板上真实最小孔距，再把规则值收紧到"实际可达"（不低于 5mil 地板）。
+    hole_pads = [p for ps in pads_by_net.values() for p in ps if p.get("hole_r")]
+    board_min_gap = hr.audit_holes(hole_pads, clearance=0.0, via_hole=via_hole)["min_gap"]
+    hole_policy = hr.relief_clearance(hole_clearance, board_min_gap)
+    # 板上既有孔距只能作为“可收紧”提示，不能把本次生成过孔的规则降到
+    # 已知 DRC 要求以下。
+    hole_clearance_eff = max(float(hole_clearance), float(hole_policy["effective"]))
+    hole_policy = dict(hole_policy, effective=hole_clearance_eff)
+    # 孤立焊盘（NC/悬空脚）的孔也要防过孔贴孔。
+    orphan_keepouts = hr.build_via_keepouts(
+        [o for o in orphans if o.get("hole_r")],
+        hole_clearance=hole_clearance_eff,
+        via_hole=via_hole,
+    )
     # A* clearance is quantised to the grid; pad it so drawn tracks never dip
     # under the 6mil Track-SMD rule, which is what produced Safe Spacing errors.
     clearance_eff = max(float(clearance), 6.0 + 0.75 * float(pitch))
@@ -211,8 +290,11 @@ def route_and_apply(
         layer_pref={1: "h", 2: "v"},
         pad_radius=pad_radius,
         edge=edge,
+        hole_clearance=hole_clearance_eff,
+        via_hole=via_hole,
+        via_keepouts=tuple(orphan_keepouts),
     )
-    orphans = _orphan_pad_obstacles(pads_by_net, session_id=session_id, pad_radius=pad_radius, exe=exe)
+    relief = hr.pad_relief_plan(hole_pads, hole_clearance=hole_clearance_eff) if pad_relief else None
     res = gr.route_all(pads_by_net, spec, bounds=bounds, extra_tracks=orphans, max_orders=max_orders)
 
     segments, vias = [], []
@@ -232,7 +314,13 @@ def route_and_apply(
         for s in segments
     ]
     for v in vias:
-        extra.append({"net": v["net"], "x": v["x"], "y": v["y"], "radius": max(width, spec.clearance) / 2.0})
+        extra.append({
+            "net": v["net"],
+            "x": v["x"],
+            "y": v["y"],
+            "radius": max(width, spec.clearance) / 2.0,
+            "hole_r": via_hole / 2.0,
+        })
     add_segs, add_vias = [], []
     for net, pads in pads_by_net.items():
         eps = endpoints_by_net.get(net, [])
@@ -276,7 +364,16 @@ def route_and_apply(
                 cstub = {"net": net, "layer": start_layer, "x1": p["x"], "y1": p["y"], "x2": sx, "y2": sy, "w": width}
                 add_segs.append(cstub)
                 extra.append({"net": net, "layer": start_layer, "x1": cstub["x1"], "y1": cstub["y1"], "x2": cstub["x2"], "y2": cstub["y2"], "w": width})
-            path = gr.astar(start, goal, blocked, spec, start_layer, max_expand=2_000_000)
+            goal_layer = best[2] if best[2] in (1, 2) else None
+            path = gr.astar(
+                start,
+                goal,
+                blocked,
+                spec,
+                start_layer,
+                goal_layer=goal_layer,
+                max_expand=2_000_000,
+            )
             if path is None:
                 continue
             world = [(gr._to_world(i, j, spec)[0], gr._to_world(i, j, spec)[1], lyr) for i, j, lyr in path]
@@ -286,7 +383,13 @@ def route_and_apply(
             for sg in geo["segments"]:
                 extra.append({"net": net, "layer": sg["layer"], "x1": sg["x1"], "y1": sg["y1"], "x2": sg["x2"], "y2": sg["y2"], "w": width})
             for v in geo["vias"]:
-                extra.append({"net": net, "x": v["x"], "y": v["y"], "radius": max(width, spec.clearance) / 2.0})
+                extra.append({
+                    "net": net,
+                    "x": v["x"],
+                    "y": v["y"],
+                    "radius": max(width, spec.clearance) / 2.0,
+                    "hole_r": via_hole / 2.0,
+                })
     segments.extend(add_segs)
     vias.extend(add_vias)
 
@@ -294,27 +397,37 @@ def route_and_apply(
     if not PR.has_outline(session_id=session_id, exe=exe):
         outline = PR.create_outline(minx, miny, maxx, maxy, session_id=session_id, exe=exe)
 
-    # 全局过孔挪位：任何过孔都不得贴近通孔焊盘的孔（DRC 孔到孔 ≥ ~12mil）
-    _holes = []
-    for _ps in pads_by_net.values():
-        for _p in _ps:
-            if _p.get("layer") not in (1, 2):
-                _holes.append((_p["x"], _p["y"], min(float(_p.get("half", 25.0)), 20.0)))
-    if _holes and vias:
+    # 全局过孔挪位：过孔孔边到焊盘孔边必须满足 hole_clearance（默认 11.8mil）。
+    _holes = conn_repair.holes_from_pads(pads_by_net)
+    _holes.extend(
+        (float(_o["x"]), float(_o["y"]), float(_o["hole_r"]))
+        for _o in orphans
+        if _o.get("hole_r")
+    )
+    if vias:
         try:
-            from . import conn_repair as _cr
-
-            nudged = _cr._nudge_bridge_vias({"segments": segments, "vias": vias}, _holes)
+            nudged = conn_repair._nudge_bridge_vias(
+                {"segments": segments, "vias": vias},
+                _holes,
+                via_hole_r=via_hole / 2.0,
+                clearance=hole_clearance_eff,
+            )
             segments, vias = nudged["segments"], nudged["vias"]
         except Exception:
             pass
+
+    audit_pads = list(hole_pads) + [o for o in orphans if o.get("hole_r")]
+    hole_audit = hr.audit_holes(
+        audit_pads,
+        vias,
+        clearance=hole_clearance_eff,
+        via_hole=via_hole,
+    )
 
     applied = route2.apply_channel_plan({"segments": segments, "vias": vias}, session_id=session_id, via_hole=via_hole, via_dia=via_dia, exe=exe)
     drc = None
     if verify_drc:
         try:
-            import dataclasses as _dc
-
             bridge_clearance = max(clearance, 16.0)
             bridge_spec = _dc.replace(spec, clearance=bridge_clearance, via_cost=max(spec.via_cost, 300.0))
             drc = conn_repair.repair_until_clean(
@@ -325,6 +438,7 @@ def route_and_apply(
                 clearance=bridge_clearance,
                 pad_radius=pad_radius,
                 rounds=drc_rounds,
+                via_hole=via_hole,
                 exe=exe,
             )
         except Exception as exc:  # pragma: no cover - requires a live editor
@@ -346,4 +460,8 @@ def route_and_apply(
         "applied": applied,
         "outline": outline,
         "bounds": bounds,
+        "unit": unit_norm,
+        "hole_policy": hole_policy,
+        "hole_audit": hole_audit,
+        "pad_relief": relief,
     }
