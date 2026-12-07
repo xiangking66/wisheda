@@ -541,14 +541,34 @@ def plan_violation_bridges(violations, prims_by_net, spec, bounds=None, *, pad_r
     for violation in violations:
         obj1, obj2 = violation.get("obj1"), violation.get("obj2")
         fa = index.get(obj1) or index.get(str(obj1))
-        fb = index.get(obj2) or index.get(str(obj2))
-        if fa is None or fb is None:
+        if fa is None:
             details.append({"net": violation.get("net"), "obj1": obj1, "obj2": obj2, "ok": False, "reason": "unresolved"})
             continue
-        net = violation.get("net") or fa.get("net") or fb.get("net")
-        if net is None or fa.get("net") != fb.get("net"):
-            net = fa.get("net") or fb.get("net") or net
-        gap = _feature_gap(fa, fb)
+        fb = index.get(obj2) or index.get(str(obj2)) if obj2 is not None else None
+        net = violation.get("net") or fa.get("net")
+        if fb is None:
+            # No Connection 通常只有 obj1：桥到同网最近的其它铜
+            if not is_no_connection(violation):
+                details.append({"net": net, "obj1": obj1, "obj2": obj2, "ok": False, "reason": "unresolved"})
+                continue
+            best = None
+            for feat in index.values():
+                if feat is fa:
+                    continue
+                if net and feat.get("net") != net:
+                    continue
+                g = _feature_gap(fa, feat)
+                if g is not None and (best is None or g[0] < best[0][0]):
+                    best = (g, feat)
+            if best is None:
+                details.append({"net": net, "obj1": obj1, "obj2": obj2, "ok": False, "reason": "no peer copper"})
+                continue
+            gap, fb = best[0], best[1]
+            net = net or fb.get("net")
+        else:
+            if net is None or fa.get("net") != fb.get("net"):
+                net = fa.get("net") or fb.get("net") or net
+            gap = _feature_gap(fa, fb)
         if gap is None:
             details.append({"net": net, "obj1": obj1, "obj2": obj2, "ok": False, "reason": "no geometry"})
             continue
@@ -644,6 +664,29 @@ try {
       shape: p.defaultPadShapeAspect || null
     }));
   }
+  // 补：pcb_PrimitivePad.getAll 的 pad id（DRC 的 obj1 用的是这个 id），并按坐标回填 net
+  try {
+    const padList = await eda.pcb_PrimitivePad.getAll();
+    const coordNet = {};
+    for (const nm in out) {
+      for (const q of out[nm]) {
+        if (q.type === "Pad" && q.cx != null && q.cy != null)
+          coordNet[Math.round(q.cx * 10) + "," + Math.round(q.cy * 10)] = nm;
+      }
+    }
+    for (const p of (padList || [])) {
+      const id = p.getState_PrimitiveId ? p.getState_PrimitiveId() : null;
+      if (!id) continue;
+      const cx = p.getState_X ? p.getState_X() : null;
+      const cy = p.getState_Y ? p.getState_Y() : null;
+      if (cx == null || cy == null) continue;
+      let nm = coordNet[Math.round(cx * 10) + "," + Math.round(cy * 10)] || null;
+      if (!nm && p.getState_Net) nm = p.getState_Net() || null;
+      const key = nm || "__orphan__";
+      if (!out[key]) out[key] = [];
+      out[key].push({ id: id, type: "Pad", layer: (p.getState_Layer ? p.getState_Layer() : null), cx: cx, cy: cy, sx: null, sy: null, ex: null, ey: null, w: null, radius: null, num: (p.getState_PadNumber ? p.getState_PadNumber() : null), shape: (p.getState_Pad ? p.getState_Pad() : null) });
+    }
+  } catch (e) {}
   return { ok: true, nets: out };
 } catch (e) { return { ok: false, err: String(e) }; }
 """

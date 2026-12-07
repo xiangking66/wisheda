@@ -294,12 +294,16 @@ def route_and_apply(
     drc = None
     if verify_drc:
         try:
+            import dataclasses as _dc
+
+            bridge_clearance = max(clearance, 16.0)
+            bridge_spec = _dc.replace(spec, clearance=bridge_clearance, via_cost=max(spec.via_cost, 300.0), layer_pref={1: "h"})
             drc = conn_repair.repair_until_clean(
                 session_id=session_id,
-                spec=spec,
+                spec=bridge_spec,
                 bounds=bounds,
                 width=width,
-                clearance=clearance,
+                clearance=bridge_clearance,
                 pad_radius=pad_radius,
                 rounds=drc_rounds,
                 exe=exe,
