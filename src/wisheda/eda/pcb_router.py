@@ -90,11 +90,16 @@ def route_net_l(net: str, pads: list, *, session_id: str, layer: int = 1, width:
 
 
 def check_drc(*, session_id: str, exe: Optional[str] = None) -> dict:
+    """运行 DRC 并返回**平铺违规数**（用 getDrcResult().totalCount；check(...,true) 的顶层长度是类别数，不能当违规数）。"""
     code = '''
 try {
-  const v = await eda.pcb_Drc.check(true, false, true);
-  const n = Array.isArray(v) ? v.length : (v ? 0 : -1);
-  return { ok: true, passed: n === 0, count: n, sample: Array.isArray(v) ? v.slice(0, 5) : [] };
+  await eda.pcb_Drc.check(true, false, true);
+  let r = null;
+  try { r = await eda.pcb_Drc.getDrcResult(); } catch (e) {}
+  if (r) {
+    return { ok: true, passed: r.state === "passed", state: r.state, count: r.totalCount || 0, failedItems: r.failedItems || 0, sample: (r.violations || []).slice(0, 10) };
+  }
+  return { ok: false, err: "getDrcResult unavailable" };
 } catch (e) { return { ok: false, err: String(e) }; }
 '''
     return client.invoke_value(session_id, code, exe=exe) or {}
