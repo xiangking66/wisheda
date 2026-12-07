@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Optional
 
 from ..agent import grid_router as gr
-from . import client, pcb_router as PR, route2
+from . import client, pcb_router as PR, pour as pour_mod, route2
 
 
 def _shape_half(shape, fallback: float) -> float:
@@ -208,8 +208,14 @@ def route_and_apply(
         outline = PR.create_outline(minx, miny, maxx, maxy, session_id=session_id, exe=exe)
 
     applied = route2.apply_channel_plan({"segments": segments, "vias": vias}, session_id=session_id, via_hole=via_hole, via_dia=via_dia, exe=exe)
+    pour_res = None
+    try:
+        pour_res = pour_mod.create_gnd_pour(minx=minx, miny=miny, maxx=maxx, maxy=maxy, session_id=session_id, exe=exe)
+    except Exception as exc:  # 铺铜失败不影响布线结果，如实回报
+        pour_res = {"ok": False, "error": str(exc)}
     return {
         "ok": bool(applied.get("okSeg") or applied.get("okVia")),
+        "pour": pour_res,
         "pads": {k: len(v) for k, v in pads_by_net.items()},
         "failed": res.get("failed"),
         "score": res.get("score"),

@@ -51,3 +51,8 @@
 ## 板框 Y 轴修正 + 铺铜填充限制（2026-12-07）
 - **板框"在器件下方"根因**：Polyline/Pour 矩形多边形源码用 **SVG 坐标系（Y 向下）**，`'R'` 的高度朝**负 PCB Y** 方向延伸。之前起点写 `miny` → 框落到器件下方；改为起点 **`maxy`** 后，Gerber GKO 实测 **Y -269..269 / X -60..1214**，正确包住 y≈0 的器件行。已修 `pcb_router.create_outline` 与 `layout` 的两处。
 - **铺铜**：`pcb_PrimitivePour.create('GND',2,poly,EPCB_PrimitivePourFillMethod.SOLID)` 成功建**边框**，但 `Poured` 始终 0、Gerber 底层 GBL 仅 686B → **未填充**；`zoomToBoardOutline` 渲染也不触发；`PCB_PrimitivePoured.create` 为底层建图元接口，非重填；API 未暴露"重建铺铜"。=> 纯 API 无法在 4.1.126 填充铺铜，需 **GUI 重建铜皮** 或铺铜类扩展（如 open-auto-router 的 Ground pour）。
+
+## 铺铜自动化突破（2026-12-07，已实跑）
+- 读 `open-auto-router` 源码 `src/eda/pour.ts` 发现关键：`PCB_PrimitivePour.create(...)` 后必须调用 **`pour.rebuildCopperRegion()`** 才真正填充。
+- 实测 `WishEDA_lay`：`rebuilt: true`；`Poured` 0→**1**；Gerber 底层 GBL **686B→3021B**。
+- 已封装 `eda/pour.py: create_gnd_pour()`（含 delete/建框/SOLID/rebuild/save），并接入 `route_grid` 布线末尾自动铺铜。=> **铺铜全自动，无需 GUI**，符合"人只负责派发/核验"。
