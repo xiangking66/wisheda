@@ -29,3 +29,9 @@
 - DRC 用正确口径 `getDrcResult().totalCount` = **7 条**：**1× Safe Spacing + 6× No Connection（开路）**。
 - 结论：网格 A* 几何布线跑通，但**路径端点与焊盘/逃逸段未对齐** → 开路；另有 1 处间距。
 - 下一步：①每条连接从**焊盘中心加 escape stub** 到网格点；②逐网络校验连通（`getNetLength`>0 且无未连接焊盘）；③用真实焊盘几何 + 8mil 间距；④再以 **DRC=0** 门禁。
+
+## 并查集连通诊断（2026-12-07，已加 escape 段后）
+- 加入焊盘逃逸段后（28 段、2 过孔），DRC 仍 **7（1 Safe Spacing + 6 No Connection）**。
+- 端点并非根因（每焊盘到最近走线端点 1.9–2.0mil，均在焊盘内）。
+- **并查集实测铜岛**：RC 3 个、GND 2 个、LED_A 2 个、VCC 3 个"pad-components" → `route_all` 的 MST 跨岛连接没有真正把焊盘连起来（未报 failed），这是 6 条开路的根因。另有 1 条走线压到相邻 SMD 焊盘（间距 5.98 < 6mil）。
+- 下一步：**连通修复桥接**——对每个网络的多个铜岛，在硬障碍下用 A* 选择最近焊盘/端点补桥（必要时加过孔），复测直到 `getDrcResult().totalCount === 0`。
