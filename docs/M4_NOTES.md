@@ -47,3 +47,7 @@
 - 已建底层 `PCB_PrimitivePour.create('GND',2,polygon)` 铺铜 border 1 个（id 有）。
 - **但**：`pcb_PrimitivePoured.getAll()` = 0，Gerber 底层 GBL 仅 1131B → **铺铜未真正填充**；DRC 反升到 **41**（疑铺铜边框/开路叠加）。截图 API `getCurrentRenderedAreaImage` 在本机不可用。
 - 下一步：①找"重填铺铜"的正确方式（GUI 重建或正确 API，`PCB_PrimitivePoured` 仅 create/delete/get）；②**布局**（元件在框内散开）；③连通修复到 `getDrcResult().totalCount===0`。
+
+## 板框 Y 轴修正 + 铺铜填充限制（2026-12-07）
+- **板框"在器件下方"根因**：Polyline/Pour 矩形多边形源码用 **SVG 坐标系（Y 向下）**，`'R'` 的高度朝**负 PCB Y** 方向延伸。之前起点写 `miny` → 框落到器件下方；改为起点 **`maxy`** 后，Gerber GKO 实测 **Y -269..269 / X -60..1214**，正确包住 y≈0 的器件行。已修 `pcb_router.create_outline` 与 `layout` 的两处。
+- **铺铜**：`pcb_PrimitivePour.create('GND',2,poly,EPCB_PrimitivePourFillMethod.SOLID)` 成功建**边框**，但 `Poured` 始终 0、Gerber 底层 GBL 仅 686B → **未填充**；`zoomToBoardOutline` 渲染也不触发；`PCB_PrimitivePoured.create` 为底层建图元接口，非重填；API 未暴露"重建铺铜"。=> 纯 API 无法在 4.1.126 填充铺铜，需 **GUI 重建铜皮** 或铺铜类扩展（如 open-auto-router 的 Ground pour）。

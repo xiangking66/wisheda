@@ -48,7 +48,7 @@ def create_outline(minx: float, miny: float, maxx: float, maxy: float, *, sessio
     h = maxy - miny
     code = f'''
 try {{
-  const poly = eda.pcb_MathPolygon.createPolygon(['R', {minx}, {miny}, {w}, {h}, 0, 0]);
+  const poly = eda.pcb_MathPolygon.createPolygon(['R', {minx}, {maxy}, {w}, {h}, 0, 0]);
   const pl = await eda.pcb_PrimitivePolyline.create('', 11, poly, {width}, false);
   await eda.pcb_Document.save().catch(()=>null);
   return {{ ok: true, id: pl ? pl.getState_PrimitiveId() : null }};
