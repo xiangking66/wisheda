@@ -1,0 +1,25 @@
+# M4 实测记录（PCB：板框 + AI 布线）
+
+日期：2026-12-07 · 客户端：`lceda-pro` 4.1.126 · 用用户已登录窗口会话
+
+## 已打通（实测）
+
+- **器件上板**：`pcb_Document.importChanges(schUuid, true)` + `pcb_Document.save()`；Pick&Place 确认器件在板。
+- **板框（关键突破）**：板框层必须用 **`pcb_PrimitivePolyline.create('', 11, polygon, width, lock)`**（`PrimitiveLine`/`PrimitiveRegion` 在板框层会报 `primitiveId` 错）。
+  实测建框成功，Gerber 的 `GKO` 由空 → 有真实 BoardOutline 内容（627→783/905B）。
+- **AI 布线（机制）**：`pcb_Net.getAllPrimitivesByNet(net)` 取每网络焊盘坐标；`pcb_PrimitiveLine.create(net, 1, x1,y1,x2,y2, 10, false)` 画铜线。
+  单网实测：VCC 两焊盘连线后 `pcb_Net.getNetLength('VCC')` 由 0→132.31。
+  多网基线（4 网络）：全部连通（RC/GND/LED_A/VCC 的 netlength 均 >0），GKO 905B、GTL 1626B。
+
+## 未达标（必须解决）
+
+- **DRC 报 Clearance Error 2 条（Track-to-Track）**：单层 L 形基线布线会交叉短路，**不满足零缺陷**。
+  => 真正无冲突布线需要 **2 层 + 过孔避让的迷宫布线算法**（工作量较大），或使用成熟布线器。
+- **干净工程 importChanges 后 `getAllNets` 为空**（焊盘未真正进 PCB），需单独排查导入条件。
+- 内置 `autoRouting()` 仍 0/4（不采用）；`open-auto-router` 扩展已装但其 CLI 函数调不动、bridge `edaConnected:false`。
+
+## 结论
+
+"板框 + 能画线连通"成立；"多网络无短路、可下单"尚未成立。下一步二选一：
+1. 自研 2 层迷宫布线（真·AI 布线，风险高、周期长）；
+2. 接入 `open-auto-router` 成熟布线器（可靠，但属"自动布线"）。

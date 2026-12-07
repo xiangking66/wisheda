@@ -70,18 +70,21 @@ return { projects: out };
 
 
 def ensure_project(*, session_id: str, name_hint: Optional[str] = None, exe: Optional[str] = None) -> Optional[dict]:
-    """取当前工程；若没有焦点，则按名称提示挑一个工程打开后返回。"""
+    """取当前工程；若名称提示与当前不符，则按提示挑一个工程打开后返回。
+
+    - 无 name_hint：优先当前工程，没有则随机挑一个。
+    - 有 name_hint：当前工程名称包含提示则用；否则在账号里找匹配的工程打开。
+    """
     p = get_current_project(session_id=session_id, exe=exe)
-    if p:
+    if p and (not name_hint or name_hint.lower() in (p.get("friendlyName") or "").lower()):
         return p
+
     projs = list_projects(session_id=session_id, exe=exe)
     cand = [x for x in projs if name_hint and name_hint.lower() in (x.get("friendlyName") or "").lower()]
-    if not cand and projs:
-        cand = projs
-    if cand:
-        open_project(cand[0]["uuid"], session_id=session_id, exe=exe)
-        return get_current_project(session_id=session_id, exe=exe)
-    return None
+    if not cand:
+        return p  # 名称提示未命中：退回当前工程（不随便切）
+    open_project(cand[0]["uuid"], session_id=session_id, exe=exe)
+    return get_current_project(session_id=session_id, exe=exe)
 
 
 def extract_default_page(project_info: Optional[dict]) -> Optional[dict]:
