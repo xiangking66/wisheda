@@ -1005,9 +1005,22 @@ try {
     return raw.get("nets") or {}
 
 
+def fetch_drc_settled(*, session_id: str, exe: Optional[str] = None, attempts: int = 3, settle_s: float = 1.2) -> dict:
+    """像 DRC 这种“刚布完线首读会滞后”的检查：若首读有 No Connection，等一会儿再读，取稳定结果。"""
+    import time
+
+    drc = normalize_drc(fetch_drc(session_id=session_id, exe=exe))
+    for _ in range(max(1, attempts) - 1):
+        if drc.get("total", 0) == 0 or not no_connection(drc.get("errors") or []):
+            break
+        time.sleep(settle_s)
+        drc = normalize_drc(fetch_drc(session_id=session_id, exe=exe))
+    return drc
+
+
 def drc_gate(*, session_id: str, exe: Optional[str] = None) -> dict:
     """The acceptance oracle: normalised DRC verdict for the current board."""
-    drc = normalize_drc(fetch_drc(session_id=session_id, exe=exe))
+    drc = fetch_drc_settled(session_id=session_id, exe=exe)
     gate = evaluate_gate(drc)
     gate["state"] = drc.get("state")
     gate["errors"] = drc.get("errors", [])
@@ -1038,7 +1051,7 @@ def repair_until_clean(
     added_vias = 0
     try:
         for round_index in range(max(1, rounds)):
-            drc = normalize_drc(fetch_drc(session_id=session_id, exe=exe))
+            drc = fetch_drc_settled(session_id=session_id, exe=exe)
             nc = no_connection(drc["errors"])
             history.append({
                 "round": round_index,
@@ -1072,7 +1085,7 @@ def repair_until_clean(
             added_segments += len(plan["segments"])
             added_vias += len(plan["vias"])
 
-        final = normalize_drc(fetch_drc(session_id=session_id, exe=exe))
+        final = fetch_drc_settled(session_id=session_id, exe=exe)
         gate = evaluate_gate(final)
         return {
             "passed": gate["passed"],
