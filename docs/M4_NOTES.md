@@ -56,3 +56,9 @@
 - 读 `open-auto-router` 源码 `src/eda/pour.ts` 发现关键：`PCB_PrimitivePour.create(...)` 后必须调用 **`pour.rebuildCopperRegion()`** 才真正填充。
 - 实测 `WishEDA_lay`：`rebuilt: true`；`Poured` 0→**1**；Gerber 底层 GBL **686B→3021B**。
 - 已封装 `eda/pour.py: create_gnd_pour()`（含 delete/建框/SOLID/rebuild/save），并接入 `route_grid` 布线末尾自动铺铜。=> **铺铜全自动，无需 GUI**，符合"人只负责派发/核验"。
+
+## 全自动链路 DRC=0 里程碑（2026-12-07，g34）
+- 全新工程全自动：导入 → 自动布局（移件）→ **鼠线重算** → 网格 A* 布线 → DRC 修复环 → 过孔-走线间距挪位 → GND 铺铜 → 门禁。
+- 真机 `WishEDA_g34`：**DRC total=0 / state=passed**（独立双复查确认）；`hole_audit` 0 违规（min_gap 38mil）；Gerber 21,308B、STEP 5,471,579B 导出。
+- 关键修复：①移件后必须 `startCalculatingRatline`，否则 DRC 首读假报开路；②已有过孔障碍半径用真实 12mil；③画线前按真实规则把过孔推离异网走线并同步线段端点；④DRC 门禁先重算鼠线、再稳定重读。
+- 107 单测通过。

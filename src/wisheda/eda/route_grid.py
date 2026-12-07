@@ -211,6 +211,54 @@ try {
     return out
 
 
+def _nudge_vias_off_tracks(segments, vias, *, clearance: float = 6.0, via_r: float = 12.0, margin: float = 2.0, rounds: int = 4):
+    """把与异网走线间距不足的过孔推离，并同步移动自身线段端点保持连通。"""
+    import math
+
+    tol = 0.75
+    for _ in range(max(1, rounds)):
+        moved = False
+        for v in vias:
+            worst = None
+            for s in segments:
+                if s.get("net") == v.get("net"):
+                    continue
+                x1, y1, x2, y2 = s["x1"], s["y1"], s["x2"], s["y2"]
+                dx, dy = x2 - x1, y2 - y1
+                seg2 = dx * dx + dy * dy
+                if seg2 <= 1e-9:
+                    px, py = x1, y1
+                else:
+                    t = ((v["x"] - x1) * dx + (v["y"] - y1) * dy) / seg2
+                    t = max(0.0, min(1.0, t))
+                    px, py = x1 + t * dx, y1 + t * dy
+                d = math.hypot(v["x"] - px, v["y"] - py)
+                need = via_r + (s.get("w", 10.0) / 2.0) + clearance + margin
+                if d < need and (worst is None or (need - d) > worst[0]):
+                    worst = (need - d, px, py, need)
+            if worst is None:
+                continue
+            _, px, py, need = worst
+            ux, uy = v["x"] - px, v["y"] - py
+            n = math.hypot(ux, uy)
+            if n < 0.1:
+                ux, uy = 0.0, 1.0
+                n = 1.0
+            nx, ny = px + (ux / n) * need, py + (uy / n) * need
+            for s in segments:
+                if s.get("net") != v.get("net"):
+                    continue
+                if abs(s["x1"] - v["x"]) <= tol and abs(s["y1"] - v["y"]) <= tol:
+                    s["x1"], s["y1"] = nx, ny
+                if abs(s["x2"] - v["x"]) <= tol and abs(s["y2"] - v["y"]) <= tol:
+                    s["x2"], s["y2"] = nx, ny
+            v["x"], v["y"] = nx, ny
+            moved = True
+        if not moved:
+            break
+    return segments, vias
+
+
 def route_and_apply(
     *,
     session_id: str,
@@ -424,6 +472,7 @@ def route_and_apply(
         via_hole=via_hole,
     )
 
+    segments, vias = _nudge_vias_off_tracks(segments, vias)
     applied = route2.apply_channel_plan({"segments": segments, "vias": vias}, session_id=session_id, via_hole=via_hole, via_dia=via_dia, exe=exe)
     drc = None
     if verify_drc:
