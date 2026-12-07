@@ -40,3 +40,10 @@
 - 加连通修复后：92 段、10 过孔，Safe Spacing 消掉，但 **No Connection 仍 6 条**。
 - 以 EasyEDA **回读坐标**做并查集：焊盘仍分 2–3 个铜岛；修复加的桥线段**自身悬空**（如 GND 一条 y=-509.9 的横线两端不挨焊盘；VCC 一条 5mil 孤线）。
 - 结论：自研网格布线卡在"连通性最后一公里"——桥接必须**以焊盘/已有铜为端点**并做连接图修复，工程量更大。三条路待用户定：①继续自研到 DRC=0；②接 `open-auto-router` 扩展作布线引擎；③比赛 MVP 暂不含 PCB 布线。
+
+## 框架与铺铜修复尝试（2026-12-07，据用户截图反馈）
+- 用户指出截图问题：**元件没在板框内、没有铺铜**。
+- 查明：模板自带一个**带 net 的层 11 Polyline 板框**，按空 net 删除删不到 → 之前留下它且我们没重建；已改为 `getAll(undefined,11)` 全删再建**唯一**大框（边距 120 > 布线边界 100，扣住焊盘+走线）。
+- 已建底层 `PCB_PrimitivePour.create('GND',2,polygon)` 铺铜 border 1 个（id 有）。
+- **但**：`pcb_PrimitivePoured.getAll()` = 0，Gerber 底层 GBL 仅 1131B → **铺铜未真正填充**；DRC 反升到 **41**（疑铺铜边框/开路叠加）。截图 API `getCurrentRenderedAreaImage` 在本机不可用。
+- 下一步：①找"重填铺铜"的正确方式（GUI 重建或正确 API，`PCB_PrimitivePoured` 仅 create/delete/get）；②**布局**（元件在框内散开）；③连通修复到 `getDrcResult().totalCount===0`。
