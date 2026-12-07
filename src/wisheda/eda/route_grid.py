@@ -98,6 +98,20 @@ def route_and_apply(
         for v in r.get("vias") or []:
             vias.append({"net": net, "x": v["x"], "y": v["y"]})
 
+    # 焊盘逃逸段：焊盘中心 -> 最近网格点，保证网格路径端点与焊盘相连（消除 No Connection）
+    stubs = []
+    for net, pads in pads_by_net.items():
+        for p in pads:
+            gi = int(round((p["x"] - minx) / pitch))
+            gj = int(round((p["y"] - miny) / pitch))
+            nx = minx + gi * pitch
+            ny = miny + gj * pitch
+            if abs(nx - p["x"]) < 1e-6 and abs(ny - p["y"]) < 1e-6:
+                continue
+            layer = p.get("layer") if p.get("layer") in (1, 2) else 1
+            stubs.append({"net": net, "layer": layer, "x1": p["x"], "y1": p["y"], "x2": nx, "y2": ny, "w": width})
+    segments = stubs + segments
+
     outline = {"skipped": True}
     if not PR.has_outline(session_id=session_id, exe=exe):
         outline = PR.create_outline(minx, miny, maxx, maxy, session_id=session_id, exe=exe)
