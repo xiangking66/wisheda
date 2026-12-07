@@ -607,6 +607,57 @@ def astar(start, goal, blocked, spec: GridSpec, layer=TOP, *, max_expand: int = 
 # ---------------------------------------------------------------------------
 # 路径 → 几何
 # ---------------------------------------------------------------------------
+def astar_world(start_world, goal_world, blocked, spec: GridSpec, layer=TOP, *, max_expand: int = 2_000_000):
+    """Run :func:`astar` between two **world** points and keep exact endpoints.
+
+    ``astar`` works on integer grid indices, so a naive conversion snaps the
+    endpoints onto the nearest lattice node.  That leaves a tiny gap between the
+    drawn copper and the real pad/track it was meant to touch, which EasyEDA
+    reports as ``No Connection``.  This helper snaps the search itself to the
+    lattice but then *replaces* the first/last node with the exact world
+    coordinates (and appends the goal layer when it differs), so the produced
+    geometry actually terminates on the requested anchor.
+
+    Parameters
+    ----------
+    start_world, goal_world : (x, y[, layer]) in mil.
+    blocked : BlockedCells | BlockedMap | dict  (same meaning as :func:`astar`).
+    layer : search/starting layer (defaults to ``TOP``).
+
+    Returns
+    -------
+    list[(x, y, layer)] | None  -- world-coordinate path with exact endpoints.
+    """
+    s = _to_grid(float(start_world[0]), float(start_world[1]), spec)
+    g = _to_grid(float(goal_world[0]), float(goal_world[1]), spec)
+
+    start_layer = int(start_world[2]) if len(start_world) >= 3 and start_world[2] in LAYERS else layer
+    if start_layer not in _norm_layers(spec):
+        start_layer = layer
+
+    grid_path = astar(s, g, blocked, spec, start_layer, max_expand=max_expand)
+    if grid_path is None:
+        return None
+    goal_layer = int(goal_world[2]) if len(goal_world) >= 3 and goal_world[2] in LAYERS else grid_path[-1][2]
+
+    world = [(_to_world(i, j, spec)[0], _to_world(i, j, spec)[1], lyr) for i, j, lyr in grid_path]
+    if world and world[0][2] == start_layer:
+        world[0] = (float(start_world[0]), float(start_world[1]), start_layer)
+    else:
+        world.insert(0, (float(start_world[0]), float(start_world[1]), start_layer))
+    if world[-1][2] == goal_layer:
+        world[-1] = (float(goal_world[0]), float(goal_world[1]), goal_layer)
+    else:
+        world.append((float(goal_world[0]), float(goal_world[1]), goal_layer))
+
+    deduped = []
+    for point in world:
+        if deduped and abs(deduped[-1][0] - point[0]) < 1e-9 and abs(deduped[-1][1] - point[1]) < 1e-9 and deduped[-1][2] == point[2]:
+            continue
+        deduped.append(point)
+    return deduped
+
+
 def _flush_run(run: list, segments: list) -> None:
     """把一段同层折线合并共线后写入 ``segments``。"""
     if len(run) < 2:
@@ -919,6 +970,7 @@ __all__ = [
     "build_blocked",
     "split_net_pairs",
     "astar",
+    "astar_world",
     "path_to_geometry",
     "route_all",
 ]
