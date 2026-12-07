@@ -75,6 +75,8 @@ class GridSpec:
     pad_radius: float = 25.0
     # 板边安全距离（mil）；>0 时覆盖 pad_radius 作为板边距。
     edge: float = 0.0
+    # 过孔禁放区：[(x, y, r)]，只限制换层过孔的落点，不阻挡走线。
+    via_keepouts: tuple = ()
 
 
 class BlockedCells(dict):
@@ -84,9 +86,10 @@ class BlockedCells(dict):
     栅格视为障碍，从而在不必逐格枚举的情况下封住板边以外的区域。
     """
 
-    def __init__(self, *args, extents=None, **kwargs):
+    def __init__(self, *args, extents=None, via_blocked=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.extents = extents
+        self.via_blocked = set(via_blocked or ())
 
 
 @dataclass
@@ -107,6 +110,7 @@ class BlockedMap:
     pads_by_net: dict
     tracks_by_net: dict
     extents: tuple
+    via_blocked: set = field(default_factory=set)
 
     def for_net(self, net) -> BlockedCells:
         out = {layer: set(self.static.get(layer, ())) for layer in self.layers}
@@ -120,7 +124,7 @@ class BlockedMap:
                 continue
             for layer, cells in per.items():
                 out.setdefault(layer, set()).update(cells)
-        return BlockedCells(out, extents=self.extents)
+        return BlockedCells(out, extents=self.extents, via_blocked=self.via_blocked)
 
     def all_cells(self) -> BlockedCells:
         out = {layer: set(self.static.get(layer, ())) for layer in self.layers}
@@ -130,7 +134,7 @@ class BlockedMap:
         for per in self.tracks_by_net.values():
             for layer, cells in per.items():
                 out.setdefault(layer, set()).update(cells)
-        return BlockedCells(out, extents=self.extents)
+        return BlockedCells(out, extents=self.extents, via_blocked=self.via_blocked)
 
     # —— 字典式便捷访问（等同于 all_cells，忽略网络归属）——
     def __getitem__(self, layer):
@@ -397,6 +401,14 @@ def build_blocked(pads_by_net, extra_tracks, bounds, spec: GridSpec) -> BlockedM
                 _pad_layers(pad, layers),
             )
 
+    via_blocked = set()
+    _keepouts = getattr(spec, "via_keepouts", ()) or ()
+    if _keepouts:
+        _tmp = {0: set()}
+        for kx, ky, kr in _keepouts:
+            _raster_circle(float(kx), float(ky), float(kr), spec, _tmp, (0,))
+        via_blocked = _tmp[0]
+
     return BlockedMap(
         spec=spec,
         bounds=norm_bounds,
@@ -405,6 +417,7 @@ def build_blocked(pads_by_net, extra_tracks, bounds, spec: GridSpec) -> BlockedM
         pads_by_net=pads_map,
         tracks_by_net=tracks_by_net,
         extents=extents,
+        via_blocked=via_blocked,
     )
 
 
@@ -591,6 +604,8 @@ def astar(start, goal, blocked, spec: GridSpec, layer=TOP, *, max_expand: int = 
                 continue
             if is_blocked((i, j), other_layer):
                 continue
+            if (i, j) in getattr(blocked, "via_blocked", ()):
+                continue  # 过孔禁放区（孔到孔净空）
             new_cost = g_cost + spec.via_cost
             new_state = (i, j, other_layer, -1)
             if new_cost + 1e-9 < best.get(new_state, float("inf")):
